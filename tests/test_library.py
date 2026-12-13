@@ -1,7 +1,13 @@
 import copy, io, json, hashlib, os, subprocess, sys, tempfile, threading, urllib.request, unittest, zipfile
 from pathlib import Path
 P=Path(__file__).resolve().parents[1];sys.path.insert(0,str(P))
-from guitartap import Library, ROOT, verify_index, verify_pack
+from guitartap import Library, ROOT, main_revision, verify_index, verify_pack
+def advertisement(rev, branch='main'):
+    def packet(payload):
+        return f'{len(payload)+4:04x}'.encode()+payload
+    return (packet(b'# service=git-upload-pack\n')+b'0000'+
+            packet(f'{rev} HEAD\0symref=HEAD:refs/heads/{branch}\n'.encode())+
+            packet(f'{rev} refs/heads/{branch}\n'.encode())+b'0000')
 class Remote:
     def __init__(self):
         self.ref='1'*40;self.net=True;self.fail=False;self.index_bad=False;self.calls=[]
@@ -17,7 +23,9 @@ class Remote:
     def __call__(self,url,limit):
         self.calls.append(url)
         if not self.net:raise OSError('测试断网')
-        if url.endswith('/commits/main'): return json.dumps({'sha':self.ref}).encode()
+        if url.startswith('https://api.github.com/'):
+            raise urllib.error.HTTPError(url,403,'rate limit exceeded',None,None)
+        if url.endswith('/info/refs?service=git-upload-pack'): return advertisement(self.ref)
         assert '/'+self.ref+'/' in url
         if url.endswith('/index.json'):
             if self.index_bad:return b'{"schemaVersion":9,"songs":[]}'
@@ -29,6 +37,19 @@ class Remote:
         if self.special:return self.special
         return (ROOT/('library/songs/'+url.split('/library/songs/')[1])).read_bytes()
 class Check(unittest.TestCase):
+    def test_public_ref_discovery_without_rest_api(self):
+        self.assertEqual('a'*40,main_revision(advertisement('a'*40)))
+        for bad in (b'<html>Access denied</html>',advertisement('a'*40,'main-other'),
+                    advertisement('a'*40)[:-1],advertisement('z'*40)):
+            with self.subTest(response=bad), self.assertRaises(ValueError):
+                main_revision(bad)
+        with tempfile.TemporaryDirectory() as d:
+            remote=Remote();lib=Library(d,remote)
+            self.assertEqual('online',lib.sync()['mode'])
+            self.assertEqual(1,lib.open('bridge')['score']['revision'])
+            self.assertFalse(any('api.github.com' in url for url in remote.calls))
+            self.assertIn('/'+'1'*40+'/library/index.json',remote.calls[1])
+            self.assertIn('/'+'1'*40+'/library/songs/',remote.calls[2])
     def test_revision_restart_offline_and_recovery(self):
         with tempfile.TemporaryDirectory() as d:
             remote=Remote();lib=Library(d,remote)

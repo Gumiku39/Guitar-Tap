@@ -116,6 +116,29 @@ def download(url,limit):
     req=urllib.request.Request(url,headers={'User-Agent':'GuitarTap/1.0','Accept':'*/*'})
     with urllib.request.urlopen(req,timeout=10) as f:
         b=f.read(limit+1); need(len(b)<=limit,'下载大小超限'); return b
+
+def main_revision(advertisement):
+    """Read the public Git HTTPS ref advertisement, not the GitHub REST API."""
+    prefix=b'001e# service=git-upload-pack\n0000'
+    need(advertisement.startswith(prefix),'Git 曲库仓库响应无效')
+    offset=len(prefix)
+    ref=None
+    while offset+4<=len(advertisement):
+        size=advertisement[offset:offset+4]
+        need(re.fullmatch(rb'[0-9a-fA-F]{4}',size),'Git 曲库仓库响应无效')
+        size=int(size,16)
+        if size==0:
+            need(offset+4==len(advertisement) and ref is not None,'曲库 main 分支不可用')
+            return ref
+        end=offset+size
+        need(size>=4 and end<=len(advertisement),'Git 曲库仓库响应不完整')
+        match=re.fullmatch(rb'([a-f0-9]{40}) refs/heads/main\n',advertisement[offset+4:end])
+        if match:
+            need(ref is None,'Git 曲库仓库响应无效')
+            ref=match[1].decode('ascii')
+        offset=end
+    raise ValueError('Git 曲库仓库响应不完整')
+
 class Library:
     def __init__(self,path, read=download):
         self.path=Path(path);self.read=read;self.lock=threading.RLock(); self.active={}
@@ -157,8 +180,7 @@ class Library:
     def sync(self):
         with self.lock:
             try:
-                ref=jdata(self.read(f'https://api.github.com/repos/{REPO}/commits/main',1024*1024))['sha']
-                need(isinstance(ref,str) and REF.fullmatch(ref),'Git 提交号无效')
+                ref=main_revision(self.read(f'https://github.com/{REPO}.git/info/refs?service=git-upload-pack',1024*1024))
                 ix=verify_index(jdata(self.read(f'https://raw.githubusercontent.com/{REPO}/{ref}/library/index.json',2*1024*1024)))
                 next_state={'ref':ref,'index':ix}
                 atomic(self.path/'index.json',json.dumps(next_state,ensure_ascii=False).encode())
