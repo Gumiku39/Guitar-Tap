@@ -21,3 +21,5 @@
 1.0.1 同步回归：模拟 GitHub REST API 返回 403 后，仍能通过公开 Git HTTPS 获取 main 提交 SHA、下载并验证曲库；另用实际 GitHub 曲库同步、打开曲目，并断网重开验证缓存。
 
 1.0.2：覆盖同步过后断网首次点内置示例、刷新等待期间打开内置曲目、同目录 `.guitartap` 启动自动发现、坏文件跳过及移走后刷新。浏览器跟练回归通过；新版本仍待 Windows 实机复验。
+
+1.1.0：用原创合成 WebM 在无外部请求的浏览器环境验证双向定位、偏移对齐、0.65× 音高保留、暂停、循环和适配窄窗口；同一测试还覆盖三轨任意组合、单听、音量、三个声音来源与静音视频跟随。开发机可运行 `GUITARTAP_CHROMIUM=/path/to/chromium python tests/browser_video.py`（需 FFmpeg、Playwright）。尚未在 Windows Edge 或用户自己的练习视频上复验。

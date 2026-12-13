@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, parse_qs
 ROOT=Path(__file__).resolve().parent
 REPO='Gumiku39/Guitar-Tap'
 MAX=64*1024*1024
+MAX_TRACKS=8
 ID=re.compile(r'[a-z0-9][a-z0-9-]{0,63}\Z')
 SHA=re.compile(r'[a-f0-9]{64}\Z')
 REF=re.compile(r'[a-f0-9]{40}\Z')
@@ -52,12 +53,17 @@ def verify_score(m):
         lengths.append(ticks)
     need(seconds<=1800,'曲目长于 30 分钟')
     tracks=m.get('tracks'); track_ids=set()
-    need(isinstance(tracks,list) and 1<=len(tracks)<=2,'v1 仅支持一至两轨')
+    need(isinstance(tracks,list) and 1<=len(tracks)<=MAX_TRACKS,'最多支持八轨')
     for t in tracks:
         need(isinstance(t,dict) and ident(t.get('id')) and t['id'] not in track_ids and string(t.get('name')),'声部无效或重复')
         track_ids.add(t['id'])
-        need(isinstance(t.get('tuning'),list) and len(t['tuning'])==6 and all(integer(x,20,95) for x in t['tuning']) and integer(t.get('capo'),0,24),'调弦或变调夹无效')
+        kind=t.get('notation','tab')
+        need(kind in ('tab','audio'),'不支持的声部类型')
         need(t.get('audio')==f"audio/{t['id']}.wav",'试听路径无效')
+        if kind=='audio':
+            need(all(k not in t for k in ('tuning','capo','events')),'纯伴奏轨不应包含谱面字段')
+            continue
+        need(isinstance(t.get('tuning'),list) and len(t['tuning'])==6 and all(integer(x,20,95) for x in t['tuning']) and integer(t.get('capo'),0,24),'调弦或变调夹无效')
         ev=t.get('events')
         need(isinstance(ev,list) and 1<=len(ev)<=24000,'音符数据无效')
         offsets=[0]*len(bars); link=[]
@@ -81,6 +87,7 @@ def verify_score(m):
         need(offsets==lengths,'每轨每小节必须以音符或休止填满')
         notes={(e['bar'],e['tick'],n['string'],n['fret']):n for e in ev for n in e['notes']}
         need(all((bar,at,s,f) in notes and not notes[(bar,at,s,f)]['attack'] for bar,at,s,f,_ in link),'延音/滑音缺少不重新拨弦的落点')
+    need(any(t.get('notation','tab')=='tab' for t in tracks),'至少需要一轨六线谱')
     tags=m.get('annotations',[])
     need(isinstance(tags,list) and len(tags)<=512,'段落注释无效')
     for n in tags:
@@ -92,7 +99,7 @@ def verify_pack(b,s=None):
     need(0<len(b)<=MAX and b.startswith(b'PK\x03\x04'),'不是 .guitartap 数据包')
     with zipfile.ZipFile(io.BytesIO(b)) as z:
         infos=z.infolist()
-        need(2<=len(infos)<=3 and sum(i.file_size for i in infos)<=MAX and len({i.filename for i in infos})==len(infos),'练习包数量或解压体积无效')
+        need(2<=len(infos)<=MAX_TRACKS+1 and sum(i.file_size for i in infos)<=MAX and len({i.filename for i in infos})==len(infos),'练习包数量或解压体积无效')
         need(all(i.filename=='score.json' or re.fullmatch(r'audio/[a-z0-9][a-z0-9-]{0,63}\.wav',i.filename) for i in infos),'包内含不允许的资源路径或文件')
         need(z.getinfo('score.json').file_size<=4*1024*1024,'谱面数据过大')
         m=jdata(z.read('score.json')); duration=verify_score(m)
@@ -320,7 +327,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path=='/api/sync': return self.send_json(l.sync())
             if u.path=='/api/open': return self.send_json(l.open(q.get('id',[''])[0]))
             if u.path=='/api/audio': return self.send_body(l.audio(q.get('key',[''])[0],q.get('track',[''])[0]),'audio/wav',ranges=True)
-            files={'/':'index.html','/app.js':'app.js','/style.css':'style.css'}
+            files={'/':'index.html','/app.js':'app.js','/mixer.js':'mixer.js','/style.css':'style.css'}
             if u.path in files:
                 p=ROOT/'ui'/files[u.path]; return self.send_body(p.read_bytes(),mimetypes.guess_type(p.name)[0]+'; charset=utf-8')
             return self.send_json({'error':'不存在'},404)

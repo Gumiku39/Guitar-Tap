@@ -5,34 +5,76 @@ const timeText=t=>{const n=Math.floor(Math.max(0,t)*10);return String(Math.floor
 const midiName=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][n%12]+(Math.floor(n/12)-1);
 const logMsg=s=>$('playing-status').textContent=s;
 const addOption=(sel,value,label)=>sel.add(new Option(label,value));
-let playlist=[], score=null, tracks=[], starts=[], total=0, playing=false, audition='mix', interval=null, selected=0, original=null, originalURL=null, source='synth', userOffset=0, generation=0, intent=0, prevRow=-1, rows=[], cover=null;
-const gain=()=>source==='original'&&original?[original]:tracks;
-const offset=()=>source==='original'?userOffset:0;
-const now=()=>Math.min(total,Math.max(0,(gain()[0]?.currentTime||0)-offset()));
+let playlist=[], score=null, tracks=[], starts=[], total=0, playing=false, backing=null, backingURL=null, backingOffset=0, videoIndependent=false, videoPlayPending=false, previousSource='synth', interval=null, selected=0, original=null, originalURL=null, source='synth', userOffset=0, generation=0, intent=0, prevRow=-1, rows=[], cover=null, heldScoreTime=null;
+const sourceMedia=()=>source==='original'?original:source==='backing'?backing:null;
+const gain=()=>sourceMedia()?[sourceMedia()]:tracks;
+const offset=()=>source==='original'?userOffset:source==='backing'?backingOffset:0;
+const mixer=createInstrumentMixer({getScore:()=>score,getTracks:()=>tracks,getSource:()=>source,onUpdate:()=>paintBars()});
+const allMedia=()=>[...tracks,...[original,backing].filter(Boolean)];
+const now=()=>heldScoreTime??Math.min(total,Math.max(0,(gain()[0]?.currentTime||0)-offset()));
+const isVideo=()=>original?.tagName==='VIDEO';
 const timing=(i,tick)=>starts[i]+tick*60/(960*score.measures[i].bpm);
 const locate=t=>{let i=0;while(i<starts.length-2&&starts[i+1]<=t)i++;return i};
-function direct(t){for(const a of gain()){const v=Math.max(0,t+offset());if(Number.isFinite(a.duration))a.currentTime=Math.min(a.duration,v);else a.currentTime=v}}
-function stop(){intent++;playing=false;for(const a of [...tracks,...(original?[original]:[])])a.pause();$('play').textContent='播放'}
-function align(){const rate=Number($('speed').value);for(const a of [...tracks,...(original?[original]:[])]){a.playbackRate=rate;a.preservesPitch=true}for(let i=0;i<tracks.length;i++)tracks[i].muted=audition!=='mix'&&score.tracks[i].id!==audition}
+function direct(t){
+ heldScoreTime=null;
+ for(const a of gain()){
+   const target=t+offset(),duration=a.duration;
+   const v=Math.min(Number.isFinite(duration)?duration:Infinity,Math.max(0,target));
+   if(source!=='synth'&&target!==v)heldScoreTime=t;
+   a.currentTime=v;
+ }
+ syncVideo(t,true);refreshVideoClock();
+}
+function coverage(){
+ if(source==='synth')return [0,total];
+ return [Math.max(0,-offset()),Math.min(total,(sourceMedia()?.duration??NaN)-offset())];
+}
+function refreshVideoClock(){
+ if(!isVideo()||!Number.isFinite(original.duration)||original.duration<=0)return;
+ const slider=$('video-position');
+ if(!slider.matches(':active'))slider.value=String(original.currentTime);
+ $('video-clock').textContent=timeText(original.currentTime)+' / '+timeText(original.duration);
+}
+function syncVideo(t,force=false){
+ if(!isVideo()||source==='original'||videoIndependent||!Number.isFinite(original.duration))return;
+ const video=original,target=t+userOffset, inside=target>=0&&target<video.duration;
+ const cue=Math.max(0,Math.min(video.duration,target));
+ if(force||(!video.seeking&&Math.abs(video.currentTime-cue)>.16))video.currentTime=cue;
+ if(!playing||!inside){if(!video.paused)video.pause();return}
+ if(video.paused&&!videoPlayPending){
+   videoPlayPending=true;
+   video.play().catch(()=>{}).finally(()=>{videoPlayPending=false});
+ }
+}
+function stop(){intent++;playing=false;for(const a of allMedia())a.pause();$('play').textContent='播放'}
+function align(){
+ const rate=Number($('speed').value);
+ for(const a of allMedia()){a.playbackRate=rate;a.preservesPitch=true}
+ if(original)original.muted=source!=='original';
+ mixer.apply();
+}
 async function start(){
  if(!score)return;
  let t=now();
- if(interval&&(t<starts[interval[0]]||t>=starts[interval[1]]-.015))t=starts[interval[0]];
- else if(t>=total-.015)t=0;
- if(source==='original' && (t+offset()<0 || (Number.isFinite(original.duration)&&t+offset()>=original.duration))){logMsg('这个时间点超出本地原声，无法播放；可以切回合成试听。');return}
+ const [from,to]=coverage();
+ const left=interval?Math.max(from,starts[interval[0]]):from;
+ const right=interval?Math.min(to,starts[interval[1]]):to;
+ if(!Number.isFinite(right)||right-left<.02){logMsg('这段谱面和本地原声没有重合，请调整偏移或切回合成试听。');return}
+ if(t<left||t>=right-.015)t=left;
  const token=++intent;
  direct(t);align();
  const batch=[...gain()];
- try{await Promise.all(batch.map(a=>a.play()));if(token!==intent)return;playing=true;$('play').textContent='暂停'}
+ try{await Promise.all(batch.map(a=>a.play()));if(token!==intent)return;playing=true;syncVideo(t,true);$('play').textContent='暂停'}
  catch(ex){if(token!==intent)return;stop();logMsg('播放失败：'+ex.message)}
 }
 function toggle(){playing||gain().some(a=>!a.paused)?stop():start()}
-function seek(t){if(!score)return;direct(Math.max(0,Math.min(total,t))); drawCursor(false)}
+function seek(t){if(!score)return;const [from,to]=coverage();if(playing&&(t<from||t>=to))stop();direct(Math.max(0,Math.min(total,t)));drawCursor(false)}
 function selectBar(i){selected=i;$('bar').value=String(i);if(interval)setLoop(true,false);paintBars();seek(starts[i]);}
 function setLoop(active,jump=true){
- interval=active?[Math.min(selected,Math.max(0,starts.length-3)),Math.min(starts.length-1,Math.min(selected,Math.max(0,starts.length-3))+2)]:null;
+ const first=Math.max(0,Math.min(selected,starts.length-2)),count=Number($('loop-length').value);
+ interval=active?[first,Math.min(starts.length-1,first+count)]:null;
  $('loop').setAttribute('aria-pressed',String(active));
- $('loop').textContent=interval?'循环 '+(interval[0]+1)+'–'+interval[1]+' 小节':'循环两小节';
+ $('loop').textContent=interval?'循环 '+(interval[0]+1)+'–'+interval[1]+' 小节':count===2?'循环两小节':'循环 '+count+' 小节';
  if(active&&jump)seek(starts[interval[0]]);paintBars();
 }
 const div=(tag,label,cl)=>{const x=document.createElement(tag);if(label)x.textContent=label;if(cl)x.className=cl;return x};
@@ -48,15 +90,15 @@ async function openSong(id){
  try{
    const d=await api('open',{id});if(token!==generation)return;
    const next=d.score;const incoming=next.tracks.map(t=>new Audio('/api/audio?'+new URLSearchParams({key:d.key,track:t.id})));
-   stop();score=next;tracks=incoming;source='synth';userOffset=(score.sourceOffsetMs||0)/1000;$('offset').value=String(userOffset);$('offset').disabled=true;audition='mix';interval=null;selected=0;prevRow=-1;
-   if(original)original.pause();original?.remove();original=null;if(originalURL)URL.revokeObjectURL(originalURL);originalURL=null;$('original').value='';$('original').disabled=false;$('media-preview').hidden=true;
+   stop();heldScoreTime=null;score=next;tracks=incoming;source='synth';userOffset=(score.sourceOffsetMs||0)/1000;$('offset').value=String(userOffset);$('offset').disabled=true;interval=null;$('loop-length').value='2';videoIndependent=false;previousSource='synth';selected=0;prevRow=-1;
+   if(original)original.pause();original?.remove();original=null;if(originalURL)URL.revokeObjectURL(originalURL);originalURL=null;$('original').value='';$('original').disabled=false;
+   if(backingURL)URL.revokeObjectURL(backingURL);backing=null;backingURL=null;backingOffset=0;$('backing').value='';$('backing-offset').value='0';
+   updateSources();updateVideoPanel();
    starts=[0];for(const b of score.measures)starts.push(starts.at(-1)+b.numerator*3840/b.denominator*60/(960*b.bpm));
    total=starts.at(-1); $('position').max=String(total); $('play').disabled=false; $('player').hidden=false;
    $('title').textContent=score.title; $('meta').textContent=score.artist+' · r'+score.revision+' · '+score.measures.length+' 小节 · 合成试听';
-   const mix=$('mix'), sec=$('sections'), bar=$('bar');mix.replaceChildren();sec.replaceChildren();bar.replaceChildren();
-   if(score.tracks.length>1)addOption(mix,'mix','合奏');
-   for(const t of score.tracks)addOption(mix,t.id,t.name);
-   if(score.tracks.length===1)audition=score.tracks[0].id;
+   const sec=$('sections'),bar=$('bar');sec.replaceChildren();bar.replaceChildren();
+   mixer.build();
    addOption(sec,'','选择段落');
    score.measures.forEach((m,i)=>{addOption(bar,i,i+1+' 小节');if(m.section)addOption(sec,i,m.section)});
    const labels={arranged:'另配',inferred:'推定',transcribed:'听写'};
@@ -70,7 +112,8 @@ async function openSong(id){
 function text(svgEl,x,y,label,cls){const el=svg('text',{x,y,class:cls},label);svgEl.append(el);return el}
 function line(root,x1,y1,x2,y2,cls){const l=svg('line',{x1,y1,x2,y2,class:cls});root.append(l);return l}
 function makeRow(first){
- const count=Math.min(2,score.measures.length-first), H=43+score.tracks.length*125, W=1000, pad=93, width=(W-pad-20)/count;
+ const tabTracks=score.tracks.filter(t=>t.notation!=='audio');
+ const count=Math.min(2,score.measures.length-first), H=43+tabTracks.length*125, W=1000, pad=93, width=(W-pad-20)/count;
  const el=div('div',null,'row'), root=svg('svg',{viewBox:'0 0 '+W+' '+H,role:'group','aria-label':'第 '+(first+1)+' 至 '+(first+count)+' 小节'});el.append(root);
  const bars=[], notesTriggers=[], coords=new Map(), links=[];
  function xAt(i,tick){const m=score.measures[i];return pad+(i-first)*width+14+(width-29)*tick/(m.numerator*3840/m.denominator)}
@@ -83,7 +126,7 @@ function makeRow(first){
    btn.addEventListener('click',()=>selectBar(i));btn.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();selectBar(i)}});root.append(btn);
  }
  line(root,pad+width*count,37,pad+width*count,H-9,'staff');
- score.tracks.forEach((t,n)=>{
+ tabTracks.forEach((t,n)=>{
    const top=52+n*125,g=svg('g',{'data-track':t.id});root.append(g);
    text(g,10,top-9,t.name+(t.capo?' C'+t.capo:''),'track-name');
    for(let s=0;s<6;s++){line(g,pad,top+s*11,pad+width*count,top+s*11,'staff');text(g,39,top+s*11+3,midiName(t.tuning[s]),'hint')}
@@ -144,7 +187,7 @@ function render(){rows=[];const box=$('notation');box.replaceChildren();for(let 
 function paintBars(){
  for(const r of rows){
    for(const b of r.bars)b.bg.setAttribute('class',interval&&b.i>=interval[0]&&b.i<interval[1]?'loopzone':b.i===selected?'selected-bar':'');
-   for(const g of r.root.querySelectorAll('[data-track]'))g.classList.toggle('muted',audition!=='mix'&&g.dataset.track!==audition);
+   for(const g of r.root.querySelectorAll('[data-track]'))g.classList.toggle('muted',source==='synth'&&!mixer.isOn(g.dataset.track));
  }
 }
 function drawCursor(scroll){
@@ -165,22 +208,51 @@ function drawCursor(scroll){
 function frame(){
  if(score&&playing){
    const a=gain()[0],t=now();
-   if(interval&&t>=starts[interval[1]]-.012){
-     if(a.ended){direct(starts[interval[0]]);start()}else direct(starts[interval[0]]);
-   }else if(a.ended||t>=total-.009){stop();direct(Math.min(t,total))}
+   const [from,to]=coverage(), end=interval?Math.min(starts[interval[1]],to):to;
+   if(interval&&(a.ended||t>=end-.012)){
+     const left=Math.max(starts[interval[0]],from);
+     if(end-left<.02){stop();logMsg('当前循环小节超出视频或原声范围。')}
+     else if(a.ended){direct(left);start()}else direct(left);
+   }else if(a.ended||t>=end-.009){stop();direct(Math.min(t,total))}
    else if(source==='synth'){for(const b of tracks.slice(1)){if(Math.abs(a.currentTime-b.currentTime)>.05)b.currentTime=a.currentTime;}}
-   drawCursor(true);
+   syncVideo(now());refreshVideoClock();drawCursor(true);
  }
  requestAnimationFrame(frame);
+}
+function updateSources(){
+ const select=$('audio-source');
+ select.querySelector('[value="original"]').disabled=!original||!Number.isFinite(original.duration)||original.duration<=0;
+ select.querySelector('[value="backing"]').disabled=!backing||!Number.isFinite(backing.duration)||backing.duration<=0;
+ select.value=source;$('backing-options').hidden=select.querySelector('[value="backing"]').disabled;
+ $('compare').disabled=select.querySelector('[value="original"]').disabled;
+ $('compare').textContent=source==='original'?'切回合成试听':isVideo()?'用视频原声':'切到本地原声';
+ $('compare').setAttribute('aria-pressed',String(source==='original'));
+}
+function updateVideoPanel(){
+ const visible=isVideo(),ready=visible&&Number.isFinite(original.duration)&&original.duration>0;
+ $('media-preview').hidden=!visible;
+ $('practice-grid').classList.toggle('with-video',visible);
+ $('video-mode').textContent=videoIndependent?'校准中 · 独立预览':source==='original'?'已同步 · 视频原声':'已同步 · 视频静音';
+ $('video-help').textContent=videoIndependent
+   ?'点谱面定位一拍，再拖视频找到同一拍，然后确认对齐。'
+   :'点小节或音符跳到视频对应位置；拖视频进度也会移动谱面。';
+ $('video-position').disabled=!ready;
+ if(ready)$('video-position').max=String(original.duration);
+ for(const id of ['video-earlier','video-later','video-reset','video-align'])$(id).disabled=!ready;
+ $('video-align').textContent=videoIndependent?'确认对齐':'校准视频对齐';
+ refreshVideoClock();
 }
 function setSource(next){
  if(next===source||!score)return;
  const t=now(),active=playing;
- if(next==='original'&&(!original||!Number.isFinite(original.duration)||t+userOffset<0||t+userOffset>=original.duration)){logMsg('本地原声尚不可用，或当前小节超出原声时间；已保留试听。');return}
- stop();source=next;direct(t);align();
- $('media-preview').hidden=next!=='original'||original.tagName!=='VIDEO';
- $('compare').textContent=next==='original'?'切回合成试听':'切到本地原声';
- $('compare').setAttribute('aria-pressed',String(next==='original'));
+ if(next!=='synth'){
+   const media=next==='original'?original:backing,shift=next==='original'?userOffset:backingOffset;
+   if(!media||!Number.isFinite(media.duration)||media.duration<=0){logMsg('这个声音来源还没准备好。');updateSources();return}
+   if(!(Math.max(0,-shift)<Math.min(total,media.duration-shift))){
+     logMsg('这个文件与谱面没有重合，请先调整偏移。');updateSources();return;
+   }
+ }
+ stop();source=next;direct(t);align();updateSources();updateVideoPanel();mixer.refresh();paintBars();
  drawCursor(false);if(active)start();
 }
 $('original').onchange=e=>{
@@ -188,17 +260,94 @@ $('original').onchange=e=>{
  if(source==='original')setSource('synth');
  original?.pause();original?.remove();if(originalURL)URL.revokeObjectURL(originalURL);
  originalURL=URL.createObjectURL(file);
- const media=document.createElement(file.type.startsWith('video/')?'video':'audio');original=media;media.src=originalURL;media.preload='metadata';media.playsInline=true;
- $('media-preview').replaceChildren(media);$('compare').disabled=true;
- media.addEventListener('loadedmetadata',()=>{if(original!==media)return;$('compare').disabled=false;$('offset').disabled=false;try{localStorage.setItem('original-name:'+score.id,file.name)}catch{};logMsg('已选择本地原声，可切换对照。')});
- media.addEventListener('error',()=>{if(original!==media)return;logMsg('无法读取本地原声；重新选择文件即可，合成试听不受影响。');if(source==='original')setSource('synth');$('compare').disabled=true});
+ const video=file.type.startsWith('video/')||/\.(mp4|m4v|webm|mov|ogv|mkv)$/i.test(file.name);
+ const media=document.createElement(video?'video':'audio');original=media;media.preload='metadata';media.playsInline=true;
+ videoIndependent=false;
+ $('media-screen').replaceChildren(media);$('offset').disabled=true;
+ updateSources();updateVideoPanel();
+ logMsg(video?'正在读取本地视频…':'正在读取本地原声…');
+ media.addEventListener('loadedmetadata',()=>{
+   if(original!==media)return;
+   $('offset').disabled=false;updateSources();
+   try{localStorage.setItem('original-name:'+score.id,file.name)}catch{}
+   if(video){setSource('original');updateVideoPanel();if(source==='original')logMsg('视频已载入。点谱面或拖动进度条跟练，可用原声偏移微调。')}
+   else logMsg('已选择本地原声，可切换对照。');
+ });
+ for(const event of ['seeked','timeupdate','loadeddata'])media.addEventListener(event,()=>{
+   if(original!==media)return;
+   refreshVideoClock();if(source==='original'&&!playing)drawCursor(false);
+ });
+ media.addEventListener('error',()=>{
+   if(original!==media)return;
+   if(source==='original')setSource('synth');
+   logMsg(video?'无法播放这个视频。建议换 MP4（H.264/AAC）或 WebM；合成试听不受影响。':'无法读取本地原声；重新选择文件即可，合成试听不受影响。');
+   $('offset').disabled=true;original=null;media.remove();
+   URL.revokeObjectURL(originalURL);originalURL=null;updateSources();updateVideoPanel();
+ });
+ media.src=originalURL;
 };
+function applyOffset(v){
+ const t=now();
+ if(!Number.isFinite(v)||Math.abs(v)>3600){$('offset').value=String(userOffset);return false}
+ userOffset=Math.round(v*1000)/1000;$('offset').value=String(userOffset);
+ if(source==='original'){
+   const [from,to]=coverage();if(t<from||t>=to){stop();logMsg('当前谱点在原声范围外；点其他小节或调整偏移。')}
+   direct(t);drawCursor(false);
+ }else syncVideo(t,true);
+ return true;
+}
 $('compare').onclick=()=>setSource(source==='original'?'synth':'original');
-$('offset').onchange=e=>{const old=now(),v=Number(e.target.value);if(!Number.isFinite(v)||Math.abs(v)>3600){e.target.value=String(userOffset);return}userOffset=v;if(source==='original'){if(old+v<0||old+v>=original.duration){stop();logMsg('调整后的时间超出原声文件范围。')}direct(old);drawCursor(false)}};
+$('offset').onchange=e=>applyOffset(Number(e.target.value));
+$('video-position').oninput=e=>{
+ if(!isVideo())return;
+ const t=Number(e.target.value);
+ if(videoIndependent)original.currentTime=t;
+ else seek(Math.min(total,Math.max(0,t-userOffset)));
+ refreshVideoClock();
+};
+$('video-earlier').onclick=()=>applyOffset(userOffset-.1);
+$('video-later').onclick=()=>applyOffset(userOffset+.1);
+$('video-reset').onclick=()=>applyOffset((score.sourceOffsetMs||0)/1000);
+$('video-align').onclick=()=>{
+ if(!isVideo())return;
+ if(!videoIndependent){
+   previousSource=source;stop();videoIndependent=true;
+   if(source==='original')setSource('synth');
+   updateVideoPanel();return;
+ }
+ const target=original.currentTime-now();
+ if(!applyOffset(target))return;
+ videoIndependent=false;
+ if(previousSource!==source)setSource(previousSource);
+ syncVideo(now(),true);updateVideoPanel();logMsg('已对齐这个谱点。');
+};
+$('audio-source').onchange=e=>{videoIndependent=false;setSource(e.target.value);syncVideo(now(),true);updateVideoPanel()};
+$('backing').onchange=e=>{
+ const file=e.target.files[0];if(!file||!score)return;
+ if(source==='backing')setSource('synth');
+ backing?.pause();if(backingURL)URL.revokeObjectURL(backingURL);
+ backingURL=URL.createObjectURL(file);
+ const audio=new Audio();backing=audio;audio.preload='metadata';updateSources();
+ audio.addEventListener('loadedmetadata',()=>{
+   if(backing!==audio)return;updateSources();setSource('backing');
+   if(source==='backing')logMsg('本地伴奏已选中。可用「伴奏偏移」与谱面对齐。');
+ });
+ audio.addEventListener('error',()=>{
+   if(backing!==audio)return;if(source==='backing')setSource('synth');
+   backing=null;URL.revokeObjectURL(backingURL);backingURL=null;updateSources();
+   logMsg('无法播放这份伴奏。合成分轨和视频仍可使用。');
+ });
+ audio.src=backingURL;
+};
+$('backing-offset').onchange=e=>{
+ const t=now(),value=Number(e.target.value);
+ if(!Number.isFinite(value)||Math.abs(value)>3600){e.target.value=String(backingOffset);return}
+ backingOffset=value;
+ if(source==='backing')seek(t);
+};
 $('play').onclick=toggle;$('speed').onchange=align;
-$('mix').onchange=e=>{audition=e.target.value;align();paintBars();if(source==='original')setSource('synth')};
 $('sections').onchange=e=>{if(e.target.value!=='')selectBar(Number(e.target.value))};
-$('bar').onchange=e=>selectBar(Number(e.target.value));$('loop').onclick=()=>setLoop(!interval);$('position').oninput=e=>seek(Number(e.target.value));
+$('bar').onchange=e=>selectBar(Number(e.target.value));$('loop').onclick=()=>setLoop(!interval);$('loop-length').onchange=()=>setLoop(Boolean(interval));$('position').oninput=e=>seek(Number(e.target.value));
 $('import-file').onchange=async e=>{
  const f=e.target.files[0];if(!f)return;
  try{

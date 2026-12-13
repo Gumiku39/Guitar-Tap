@@ -4,7 +4,8 @@
 ## score.json
 - `schemaVersion: 1`、`ppq: 960`、稳定的 `id`、整数 `revision`、`title`、`artist`、`sourceOffsetMs`（原声时间 = 谱面时间 + 偏移）。
 - `measures`：`number` 从 1 连续编号；`numerator`、`denominator`、`bpm`（四分音符每分钟），可选 `section`。
-- `tracks`：一或两轨，各有 `id,name,tuning,capo,audio,events`。`tuning` 是从 1 弦到 6 弦的 MIDI 空弦音高，不含 capo。试听为单/双声道 16-bit PCM WAV，8–48 kHz；起点、结束均与总谱时间一致，留足前置静音。界面视包内音频为合成试听，不要放用户原录音。
+- `tracks`：1–8 轨（1.1.0 起；旧播放器仅支持 1–2 条六线谱轨）。每轨必填 `id,name,audio`。六线谱轨用 `notation: "tab"` 或省略该字段，同时给出 `tuning,capo,events`。`tuning` 是从 1 弦到 6 弦的 MIDI 空弦音高，不含 capo。试听为单/双声道 16-bit PCM WAV，8–48 kHz；起点、结束均与总谱时间一致，留足前置静音。界面视包内音频为合成试听，不要放用户原录音、视频或外部伴奏；这些由使用者在播放器本机选取。
+- 钢琴、鼓等只作为混音分轨时，写 `notation: "audio"`，省略 `tuning,capo,events`。至少保留一条六线谱轨。纯音频轨在混音面板可选，不画六线谱。所有 WAV 包括伴奏轨都须同起同止，包仍限制 64 MiB。
 - `events`：每个列写 `bar,tick,duration,value,dots,notes`。小节内 tick 从 0 开始。`value` 是基本音符时值分母，例如八分音符写 8；`duration` 是含附点的实际记谱 tick，720 表示一个附点八分。所有小节逐列填满，`notes: []` 表示休止。同列多个和弦音只占一次时值。可用字符串 `beam` 标记同组符杠。
 - `notes` 中每个音写 `string,fret,attack`。滑音/延音的起音另写 `technique: "slide"` 或 `"tie"` 和 `to: {bar,tick,fret}`。终点要有同弦指定品位的谱面列，其 `attack` 为 false；试听按实际连续音高渲染，落点不重新触弦。
 - `annotations`：可选，`{firstBar,lastBar,kind,text}`，kind 为 `transcribed`（听写）、`inferred`（推定）或 `arranged`（另配）。不要把推定写成确认。
