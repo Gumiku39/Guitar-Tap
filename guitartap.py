@@ -1,5 +1,5 @@
 """Local GuitarTap player: no dependencies, no accounts, binds only to loopback."""
-import argparse, hashlib, io, json, mimetypes, os, re, shutil, subprocess, tempfile, threading, urllib.request, webbrowser, zipfile, wave
+import argparse, hashlib, io, json, mimetypes, os, re, shutil, subprocess, tempfile, threading, urllib.request, webbrowser, zipfile, wave, zlib, lzma
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
@@ -140,11 +140,13 @@ def main_revision(advertisement):
     raise ValueError('Git 曲库仓库响应不完整')
 
 class Library:
-    def __init__(self,path, read=download):
-        self.path=Path(path);self.read=read;self.lock=threading.RLock(); self.active={}
+    def __init__(self,path, read=download, folder=ROOT):
+        self.path=Path(path);self.read=read;self.lock=threading.RLock(); self.sync_lock=threading.Lock(); self.active={}
         self.demo=verify_index(jdata((ROOT/'library/index.json').read_bytes()))
+        self.bundled={(s['id'],s['revision'],s['sha256']):s['path'] for s in self.demo['songs']}
         self.state={'ref':None,'index':self.demo}
         self.local={'schemaVersion':1,'songs':[]}
+        self.folder=Path(folder);self.folder_entries={};self.folder_ignored=0
         try:
             self.local=verify_index(jdata((self.path/'local.json').read_bytes()))
         except (OSError,ValueError,KeyError,TypeError):pass
@@ -153,12 +155,50 @@ class Library:
             if REF.fullmatch(d.get('ref') or ''):
                 verify_index(d['index']);self.state=d
         except (OSError,ValueError,KeyError,TypeError):pass
+        self.scan_folder()
+    def read_folder_pack(self,path):
+        need(not path.is_symlink() and path.is_file(),'同目录谱包不是普通文件')
+        with path.open('rb') as stream:
+            b=stream.read(MAX+1)
+        need(len(b)<=MAX,'同目录谱包过大')
+        return b
+    def scan_folder(self):
+        candidates={};ignored=0
+        try:
+            files=sorted((p for p in self.folder.iterdir() if p.suffix.lower()=='.guitartap'),
+                         key=lambda p:(p.name.casefold(),p.name))
+        except OSError:
+            files=[]
+        for path in files[:128]:
+            try:
+                b=self.read_folder_pack(path);m=verify_pack(b)
+                k,v=m['id'],m['revision']
+                entry={field:m[field] for field in ('id','revision','title','artist')}
+                entry.update(path=f'library/songs/{k}/{v}.guitartap',bytes=len(b),
+                             sha256=hashlib.sha256(b).hexdigest())
+                previous=candidates.get(k)
+                if previous and previous[0]['revision']==v and previous[0]['sha256']!=entry['sha256']:
+                    ignored+=1
+                if previous is None or previous[0]['revision']<v:
+                    candidates[k]=(entry,path)
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError,zipfile.BadZipFile,wave.Error,EOFError,zlib.error,lzma.LZMAError):
+                ignored+=1
+        with self.lock:
+            self.folder_entries=candidates;self.folder_ignored=ignored+max(0,len(files)-128)
+    def folder_note(self):
+        note=f'；同目录读取 {len(self.folder_entries)} 首' if self.folder_entries else ''
+        if self.folder_ignored:note+=f'；跳过 {self.folder_ignored} 个同目录文件'
+        return note
     def songs(self):
-        merged={s['id']:s for s in self.state['index']['songs']}
-        for s in self.local['songs']:
-            if s['id'] not in merged or s['revision']>=merged[s['id']]['revision']:
-                merged[s['id']]=s
-        return list(merged.values())
+        with self.lock:
+            merged={s['id']:s for s in self.state['index']['songs']}
+            for s,_ in self.folder_entries.values():
+                if s['id'] not in merged or s['revision']>=merged[s['id']]['revision']:
+                    merged[s['id']]=s
+            for s in self.local['songs']:
+                if s['id'] not in merged or s['revision']>=merged[s['id']]['revision']:
+                    merged[s['id']]=s
+            return list(merged.values())
     def import_local(self,b):
         with self.lock:
             m=verify_pack(b)
@@ -178,16 +218,19 @@ class Library:
             self.local=ix
             return {'id':k,'songs':self.songs()}
     def sync(self):
-        with self.lock:
+        with self.sync_lock:
+            self.scan_folder()
             try:
                 ref=main_revision(self.read(f'https://github.com/{REPO}.git/info/refs?service=git-upload-pack',1024*1024))
                 ix=verify_index(jdata(self.read(f'https://raw.githubusercontent.com/{REPO}/{ref}/library/index.json',2*1024*1024)))
                 next_state={'ref':ref,'index':ix}
-                atomic(self.path/'index.json',json.dumps(next_state,ensure_ascii=False).encode())
-                self.state=next_state
-                return {'songs':self.songs(),'mode':'online','message':'曲库已同步'}
+                with self.lock:
+                    atomic(self.path/'index.json',json.dumps(next_state,ensure_ascii=False).encode())
+                    self.state=next_state
+                    return {'songs':self.songs(),'mode':'online','message':'曲库已同步'+self.folder_note()}
             except Exception as ex:
-                return {'songs':self.songs(),'mode':'cache' if self.state['ref'] else 'demo','message':'同步失败，已保留原曲库：'+str(ex)}
+                with self.lock:
+                    return {'songs':self.songs(),'mode':'cache' if self.state['ref'] else 'demo','message':'同步失败，已保留原曲库：'+str(ex)+self.folder_note()}
     def open(self,k):
         need(ident(k),'曲目 ID 无效')
         with self.lock:
@@ -196,9 +239,18 @@ class Library:
             need(s is not None,'找不到该曲目')
             disk=self.path/'songs'/k
             rev=s['revision']; name=disk/(str(rev)+'.guitartap'); warning=''
+            bundled=self.bundled.get((k,rev,s['sha256']))
+            folder=self.folder_entries.get(k)
+            sidecar=folder[1] if folder and folder[0]==s else None
             try:
-                if name.exists():
+                if sidecar and sidecar.is_file():
+                    b=self.read_folder_pack(sidecar);m=verify_pack(b,s)
+                elif bundled:
+                    b=(ROOT/bundled).read_bytes();m=verify_pack(b,s)
+                elif name.exists():
                     b=name.read_bytes();m=verify_pack(b,s)
+                elif sidecar and s not in st['index']['songs']:
+                    raise ValueError('同目录文件已移走，请点「刷新」')
                 elif not st['ref']:
                     b=(ROOT/s['path']).read_bytes();m=verify_pack(b,s)
                 else:
@@ -215,7 +267,7 @@ class Library:
                     except Exception:continue
                     warning=f'新版打开失败，已用缓存修订 r{m["revision"]}：{ex}';break
                 else: raise ValueError(f'曲目未缓存或包无效：{ex}') from ex
-            if not warning and name.exists():
+            if not warning and not bundled and not sidecar and name.exists():
                 atomic(name.with_suffix('.verified.json'),json.dumps(s,ensure_ascii=False).encode())
             key=f"{k}/{m['revision']}/{hashlib.sha256(b).hexdigest()[:16]}"
             self.active={**dict(list(self.active.items())[-1:]),key:b}

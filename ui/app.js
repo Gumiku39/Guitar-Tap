@@ -44,6 +44,7 @@ async function sync(){
 }
 async function openSong(id){
  const token=++generation;
+ const status=$('open-status');status.textContent='正在打开曲谱…';
  try{
    const d=await api('open',{id});if(token!==generation)return;
    const next=d.score;const incoming=next.tracks.map(t=>new Audio('/api/audio?'+new URLSearchParams({key:d.key,track:t.id})));
@@ -63,7 +64,8 @@ async function openSong(id){
    $('insights').hidden=!$('annotations').children.length;
    $('compare').disabled=true;$('compare').textContent='切到本地原声';$('compare').setAttribute('aria-pressed','false');$('loop').textContent='循环两小节';$('loop').setAttribute('aria-pressed','false');
    align();render();listing();drawCursor(false);let previous='';try{previous=localStorage.getItem('original-name:'+score.id)||''}catch{};logMsg(d.message||(previous?'原声未自动载入，请重新选择 '+previous+'；也可直接用合成试听。':'点击小节或音符定位，按空格开始。'));
- }catch(ex){if(token===generation){if(score)logMsg('未替换当前曲目：'+ex.message);else $('sync-status').textContent=ex.message}}
+   status.textContent='';
+ }catch(ex){if(token===generation)status.textContent='打不开曲谱：'+ex.message}
 }
 function text(svgEl,x,y,label,cls){const el=svg('text',{x,y,class:cls},label);svgEl.append(el);return el}
 function line(root,x1,y1,x2,y2,cls){const l=svg('line',{x1,y1,x2,y2,class:cls});root.append(l);return l}
