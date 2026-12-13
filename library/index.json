@@ -18,6 +18,15 @@
       "path": "library/songs/pulse/1.guitartap",
       "sha256": "96b340bb93d2561999259a84411ee6ca8103d5d86f54027627621e57233df7b1",
       "bytes": 346448
+    },
+    {
+      "id": "nashimoto-ui-narenohate",
+      "title": "なれのはて",
+      "artist": "梨本うい feat. 初音ミク",
+      "revision": 1,
+      "path": "library/songs/nashimoto-ui-narenohate/1.guitartap",
+      "bytes": 19053040,
+      "sha256": "a0f967dbfcbb3622295d797b41fe949c4be5995b2fb736c28dfafbc7e7d306f5"
     }
   ]
 }
