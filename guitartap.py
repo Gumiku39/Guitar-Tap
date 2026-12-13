@@ -1,0 +1,273 @@
+"""Local GuitarTap player: no dependencies, no accounts, binds only to loopback."""
+import argparse, hashlib, io, json, mimetypes, os, re, shutil, subprocess, tempfile, threading, urllib.request, webbrowser, zipfile, wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
+
+ROOT=Path(__file__).resolve().parent
+REPO='Gumiku39/Guitar-Tap'
+MAX=64*1024*1024
+ID=re.compile(r'[a-z0-9][a-z0-9-]{0,63}\Z')
+SHA=re.compile(r'[a-f0-9]{64}\Z')
+REF=re.compile(r'[a-f0-9]{40}\Z')
+DURATIONS={str(d)+str(dots): 3840//d*(2**(dots+1)-1)//(2**dots) for d in (1,2,4,8,16,32,64) for dots in range(3)}
+LABELS={'transcribed','inferred','arranged'}
+def need(ok,msg):
+    if not ok: raise ValueError(msg)
+def integer(n,lo,hi):
+    return type(n) is int and lo<=n<=hi
+def string(s,n=180):
+    return isinstance(s,str) and bool(s.strip()) and len(s)<=n
+def ident(s):
+    return isinstance(s,str) and bool(ID.fullmatch(s))
+def jdata(b):
+    return json.loads(b.decode('utf-8'))
+def verify_index(x):
+    need(isinstance(x,dict) and integer(x.get('schemaVersion'),1,1), '不支持的曲库索引版本')
+    songs=x.get('songs')
+    need(isinstance(songs,list) and len(songs)<=5000,'曲库列表无效')
+    ids=set()
+    for s in songs:
+        need(isinstance(s,dict),'曲库条目无效')
+        k,v=s.get('id'),s.get('revision')
+        need(ident(k) and k not in ids and integer(v,1,999999),'曲目 ID 或修订号无效')
+        ids.add(k)
+        need(string(s.get('title')) and string(s.get('artist')),'曲名或艺人无效')
+        need(s.get('path')==f'library/songs/{k}/{v}.guitartap','练习包路径无效')
+        need(integer(s.get('bytes'),1,MAX) and isinstance(s.get('sha256'),str) and SHA.fullmatch(s['sha256']),'练习包校验信息无效')
+    return x
+def verify_score(m):
+    need(isinstance(m,dict) and integer(m.get('schemaVersion'),1,1),'不支持的练习包版本')
+    need(ident(m.get('id')) and integer(m.get('revision'),1,999999) and string(m.get('title')) and string(m.get('artist')),'曲目资料无效')
+    need(m.get('ppq')==960 and integer(m.get('sourceOffsetMs',0),-3600000,3600000),'时间基准无效')
+    bars=m.get('measures')
+    need(isinstance(bars,list) and 1<=len(bars)<=512,'小节数量无效')
+    lengths=[]; starts=[]; seconds=0
+    for i,b in enumerate(bars):
+        need(isinstance(b,dict) and b.get('number')==i+1 and integer(b.get('numerator'),1,16) and b.get('denominator') in (1,2,4,8,16,32) and integer(b.get('bpm'),20,400),'小节号、拍号或速度无效')
+        need('section' not in b or string(b['section'],60),'段落无效')
+        ticks=b['numerator']*3840//b['denominator']
+        starts.append(seconds)
+        seconds+=ticks*60/(960*b['bpm'])
+        lengths.append(ticks)
+    need(seconds<=1800,'曲目长于 30 分钟')
+    tracks=m.get('tracks'); track_ids=set()
+    need(isinstance(tracks,list) and 1<=len(tracks)<=2,'v1 仅支持一至两轨')
+    for t in tracks:
+        need(isinstance(t,dict) and ident(t.get('id')) and t['id'] not in track_ids and string(t.get('name')),'声部无效或重复')
+        track_ids.add(t['id'])
+        need(isinstance(t.get('tuning'),list) and len(t['tuning'])==6 and all(integer(x,20,95) for x in t['tuning']) and integer(t.get('capo'),0,24),'调弦或变调夹无效')
+        need(t.get('audio')==f"audio/{t['id']}.wav",'试听路径无效')
+        ev=t.get('events')
+        need(isinstance(ev,list) and 1<=len(ev)<=24000,'音符数据无效')
+        offsets=[0]*len(bars); link=[]
+        for e in ev:
+            need(isinstance(e,dict) and integer(e.get('bar'),1,len(bars)),'音符小节号无效')
+            i=e['bar']-1; at=e.get('tick'); dur=e.get('duration'); kind=e.get('value'); dots=e.get('dots',0)
+            need(integer(kind,1,64) and integer(dots,0,2) and integer(dur,1,lengths[i]) and DURATIONS.get(str(kind)+str(dots))==dur and integer(at,0,lengths[i]-1) and at==offsets[i] and at+dur<=lengths[i],'音符时值超出、重叠或未用休止填齐')
+            offsets[i]+=dur
+            ns=e.get('notes'); used=set()
+            need(isinstance(ns,list) and len(ns)<=6,'音符列无效')
+            need('beam' not in e or (kind>=8 and string(e['beam'],24)),'符杠组无效')
+            for n in ns:
+                need(isinstance(n,dict) and integer(n.get('string'),1,6) and n['string'] not in used and integer(n.get('fret'),0,36) and type(n.get('attack')) is bool,'弦号、品位或拨弦状态无效')
+                used.add(n['string'])
+                need('technique' not in n or n['technique'] in ('slide','tie'),'未识别的演奏技巧')
+                if 'to' in n:
+                    to=n['to']
+                    need(n.get('technique') in ('slide','tie') and isinstance(to,dict) and integer(to.get('bar'),e['bar'],len(bars)) and integer(to.get('tick'),0,lengths[to['bar']-1]-1) and integer(to.get('fret'),0,36) and (to['bar'],to['tick'])>(e['bar'],at),'延音/滑音落点无效')
+                    need(n['technique']!='tie' or to['fret']==n['fret'],'延音须同弦同品')
+                    link.append((to['bar'],to['tick'],n['string'],to['fret'],n['technique']))
+        need(offsets==lengths,'每轨每小节必须以音符或休止填满')
+        notes={(e['bar'],e['tick'],n['string'],n['fret']):n for e in ev for n in e['notes']}
+        need(all((bar,at,s,f) in notes and not notes[(bar,at,s,f)]['attack'] for bar,at,s,f,_ in link),'延音/滑音缺少不重新拨弦的落点')
+    tags=m.get('annotations',[])
+    need(isinstance(tags,list) and len(tags)<=512,'段落注释无效')
+    for n in tags:
+        need(isinstance(n,dict) and integer(n.get('firstBar'),1,len(bars)) and integer(n.get('lastBar'),n['firstBar'],len(bars)) and n.get('kind') in LABELS and string(n.get('text'),600),'段落注释无效')
+    return seconds
+def verify_pack(b,s=None):
+    if s:
+        need(len(b)==s['bytes'] and hashlib.sha256(b).hexdigest()==s['sha256'],'练习包大小或 SHA-256 不符')
+    need(0<len(b)<=MAX and b.startswith(b'PK\x03\x04'),'不是 .guitartap 数据包')
+    with zipfile.ZipFile(io.BytesIO(b)) as z:
+        infos=z.infolist()
+        need(2<=len(infos)<=3 and sum(i.file_size for i in infos)<=MAX and len({i.filename for i in infos})==len(infos),'练习包数量或解压体积无效')
+        need(all(i.filename=='score.json' or re.fullmatch(r'audio/[a-z0-9][a-z0-9-]{0,63}\.wav',i.filename) for i in infos),'包内含不允许的资源路径或文件')
+        need(z.getinfo('score.json').file_size<=4*1024*1024,'谱面数据过大')
+        m=jdata(z.read('score.json')); duration=verify_score(m)
+        need(not s or all(s[k]==m[k] for k in ('id','revision','title','artist')),'包与索引曲目不一致')
+        need(set(z.namelist())==({'score.json'}|{t['audio'] for t in m['tracks']}),'试听资源缺失或多余')
+        for t in m['tracks']:
+            with wave.open(io.BytesIO(z.read(t['audio']))) as w:
+                need(w.getnchannels() in (1,2) and w.getsampwidth()==2 and 8000<=w.getframerate()<=48000 and abs(w.getnframes()/w.getframerate()-duration)<0.08,'试听必须是与谱同起止的 16-bit PCM WAV')
+                need(len(w.readframes(w.getnframes()))==w.getnframes()*w.getnchannels()*2,'试听数据不完整')
+    return m
+
+def atomic(path,b):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:f.write(b)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+def download(url,limit):
+    req=urllib.request.Request(url,headers={'User-Agent':'GuitarTap/1.0','Accept':'*/*'})
+    with urllib.request.urlopen(req,timeout=10) as f:
+        b=f.read(limit+1); need(len(b)<=limit,'下载大小超限'); return b
+class Library:
+    def __init__(self,path, read=download):
+        self.path=Path(path);self.read=read;self.lock=threading.RLock(); self.active={}
+        self.demo=verify_index(jdata((ROOT/'library/index.json').read_bytes()))
+        self.state={'ref':None,'index':self.demo}
+        self.local={'schemaVersion':1,'songs':[]}
+        try:
+            self.local=verify_index(jdata((self.path/'local.json').read_bytes()))
+        except (OSError,ValueError,KeyError,TypeError):pass
+        try:
+            d=jdata((self.path/'index.json').read_bytes())
+            if REF.fullmatch(d.get('ref') or ''):
+                verify_index(d['index']);self.state=d
+        except (OSError,ValueError,KeyError,TypeError):pass
+    def songs(self):
+        merged={s['id']:s for s in self.state['index']['songs']}
+        for s in self.local['songs']:
+            if s['id'] not in merged or s['revision']>=merged[s['id']]['revision']:
+                merged[s['id']]=s
+        return list(merged.values())
+    def import_local(self,b):
+        with self.lock:
+            m=verify_pack(b)
+            k,v=m['id'],m['revision']
+            old=next((s for s in self.songs() if s['id']==k),None)
+            digest=hashlib.sha256(b).hexdigest()
+            need(not old or v>old['revision'] or (v==old['revision'] and old['sha256']==digest),'同名曲目已有这个或更高修订，更新请增加修订号')
+            disk=self.path/'songs'/k
+            target=disk/(str(v)+'.guitartap')
+            need(not target.exists() or hashlib.sha256(target.read_bytes()).hexdigest()==digest,'本机已有不同内容的同一修订')
+            entry={field:m[field] for field in ('id','revision','title','artist')}
+            entry.update(path=f'library/songs/{k}/{v}.guitartap',bytes=len(b),sha256=digest)
+            ix=verify_index(dict(schemaVersion=1,songs=[s for s in self.local['songs'] if s['id']!=k]+[entry]))
+            atomic(target,b)
+            atomic(target.with_suffix('.verified.json'),json.dumps(entry,ensure_ascii=False).encode())
+            atomic(self.path/'local.json',json.dumps(ix,ensure_ascii=False).encode())
+            self.local=ix
+            return {'id':k,'songs':self.songs()}
+    def sync(self):
+        with self.lock:
+            try:
+                ref=jdata(self.read(f'https://api.github.com/repos/{REPO}/commits/main',1024*1024))['sha']
+                need(isinstance(ref,str) and REF.fullmatch(ref),'Git 提交号无效')
+                ix=verify_index(jdata(self.read(f'https://raw.githubusercontent.com/{REPO}/{ref}/library/index.json',2*1024*1024)))
+                next_state={'ref':ref,'index':ix}
+                atomic(self.path/'index.json',json.dumps(next_state,ensure_ascii=False).encode())
+                self.state=next_state
+                return {'songs':self.songs(),'mode':'online','message':'曲库已同步'}
+            except Exception as ex:
+                return {'songs':self.songs(),'mode':'cache' if self.state['ref'] else 'demo','message':'同步失败，已保留原曲库：'+str(ex)}
+    def open(self,k):
+        need(ident(k),'曲目 ID 无效')
+        with self.lock:
+            st=self.state
+            s=next((x for x in self.songs() if x['id']==k),None)
+            need(s is not None,'找不到该曲目')
+            disk=self.path/'songs'/k
+            rev=s['revision']; name=disk/(str(rev)+'.guitartap'); warning=''
+            try:
+                if name.exists():
+                    b=name.read_bytes();m=verify_pack(b,s)
+                elif not st['ref']:
+                    b=(ROOT/s['path']).read_bytes();m=verify_pack(b,s)
+                else:
+                    b=self.read(f'https://raw.githubusercontent.com/{REPO}/{st["ref"]}/{s["path"]}',s['bytes'])
+                    m=verify_pack(b,s); atomic(name,b)
+            except Exception as ex:
+                candidates=sorted((p for p in disk.glob('*.guitartap') if p.stem.isdecimal()),key=lambda p:int(p.stem),reverse=True)
+                for p in candidates:
+                    if p==name:continue
+                    try:
+                        b=p.read_bytes()
+                        meta=jdata(p.with_suffix('.verified.json').read_bytes())
+                        m=verify_pack(b,meta); need(m['id']==k and m['revision']==int(p.stem),'缓存曲目无效')
+                    except Exception:continue
+                    warning=f'新版打开失败，已用缓存修订 r{m["revision"]}：{ex}';break
+                else: raise ValueError(f'曲目未缓存或包无效：{ex}') from ex
+            if not warning and name.exists():
+                atomic(name.with_suffix('.verified.json'),json.dumps(s,ensure_ascii=False).encode())
+            key=f"{k}/{m['revision']}/{hashlib.sha256(b).hexdigest()[:16]}"
+            self.active={**dict(list(self.active.items())[-1:]),key:b}
+            return {'score':m,'key':key,'message':warning}
+    def audio(self,key,track):
+        with self.lock:
+            need(key in self.active and ident(track),'试听不存在')
+            with zipfile.ZipFile(io.BytesIO(self.active[key])) as z:return z.read(f'audio/{track}.wav')
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*a):pass
+    def send_body(self,data,kind,code=200,ranges=False):
+        size=len(data);rng=self.headers.get('Range',''); extra=[]
+        if ranges and rng:
+            match=re.fullmatch(r'bytes=(\d+)-(\d*)',rng)
+            if not match or int(match[1])>=size:
+                self.send_response(416);self.send_header('Content-Range',f'bytes */{size}');self.end_headers();return
+            start=int(match[1]);end=min(size-1,int(match[2]) if match[2] else size-1)
+            if end<start:
+                self.send_response(416);self.send_header('Content-Range',f'bytes */{size}');self.end_headers();return
+            data=data[start:end+1]; code=206;extra=[('Content-Range',f'bytes {start}-{end}/{size}')]
+        self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)))
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Security-Policy',"default-src 'self'; media-src 'self' blob:; style-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        if ranges:self.send_header('Accept-Ranges','bytes')
+        for k,v in extra:self.send_header(k,v)
+        self.end_headers();self.wfile.write(data)
+    def send_json(self,obj,status=200):
+        self.send_body(json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8',status)
+    def origin(self):
+        addr=self.server.server_address
+        return f'{addr[0]}:{addr[1]}'
+    def do_POST(self):
+        try:
+            origin=self.origin()
+            need(self.headers.get('Host')==origin and self.headers.get('Origin')=='http://'+origin,'不是本机播放窗口发起的请求')
+            need(urlsplit(self.path).path=='/api/import' and self.headers.get('Content-Type')=='application/octet-stream','不支持该导入方式')
+            size=int(self.headers.get('Content-Length',0)); need(0<size<=MAX,'练习包大小超限')
+            return self.send_json(self.server.library.import_local(self.rfile.read(size)))
+        except (ConnectionError,BrokenPipeError):pass
+        except Exception as ex:self.send_json({'error':str(ex)},400)
+    def do_GET(self):
+        try:
+            addr=self.server.server_address
+            need(self.headers.get('Host')==f'{addr[0]}:{addr[1]}','请求来源无效')
+            need(self.headers.get('Sec-Fetch-Site') not in ('cross-site','same-site'),'跨站请求已拒绝')
+            u=urlsplit(self.path); q=parse_qs(u.query);l=self.server.library
+            if u.path=='/api/list': return self.send_json({'songs':l.songs(),'mode':'cache' if l.state['ref'] else 'demo'})
+            if u.path=='/api/sync': return self.send_json(l.sync())
+            if u.path=='/api/open': return self.send_json(l.open(q.get('id',[''])[0]))
+            if u.path=='/api/audio': return self.send_body(l.audio(q.get('key',[''])[0],q.get('track',[''])[0]),'audio/wav',ranges=True)
+            files={'/':'index.html','/app.js':'app.js','/style.css':'style.css'}
+            if u.path in files:
+                p=ROOT/'ui'/files[u.path]; return self.send_body(p.read_bytes(),mimetypes.guess_type(p.name)[0]+'; charset=utf-8')
+            return self.send_json({'error':'不存在'},404)
+        except (ConnectionError, BrokenPipeError): pass
+        except Exception as ex:self.send_json({'error':str(ex)},400)
+
+def launch(url):
+    if os.name=='nt':
+        dirs=[os.environ.get(x,'') for x in ('ProgramFiles(x86)','ProgramFiles','LOCALAPPDATA')]
+        for d in dirs:
+            if not d:continue
+            for n in ('Microsoft/Edge/Application/msedge.exe','Google/Chrome/Application/chrome.exe'):
+                p=Path(d)/n
+                if p.exists():
+                    subprocess.Popen([str(p),f'--app={url}']);return
+    webbrowser.open(url)
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=0);p.add_argument('--no-browser',action='store_true');p.add_argument('--cache',type=Path,default=Path(os.environ.get('LOCALAPPDATA',Path.home()))/'GuitarTap');args=p.parse_args()
+    server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler);server.library=Library(args.cache)
+    url=f'http://127.0.0.1:{server.server_port}/';print(url,flush=True)
+    if not args.no_browser:launch(url)
+    try:server.serve_forever()
+    except KeyboardInterrupt:pass
+    finally:server.server_close()

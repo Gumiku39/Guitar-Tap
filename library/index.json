@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "songs": [
+    {
+      "id": "bridge",
+      "title": "跨小节练习",
+      "artist": "GuitarTap 原创示例",
+      "revision": 2,
+      "path": "library/songs/bridge/2.guitartap",
+      "sha256": "69eeb9ea160ed8f5cdbc312ff46f58fcd3b0b8eb034aad9274b745dcae265b01",
+      "bytes": 662952
+    },
+    {
+      "id": "pulse",
+      "title": "单轨节奏练习",
+      "artist": "GuitarTap 原创示例",
+      "revision": 1,
+      "path": "library/songs/pulse/1.guitartap",
+      "sha256": "96b340bb93d2561999259a84411ee6ca8103d5d86f54027627621e57233df7b1",
+      "bytes": 346448
+    }
+  ]
+}
