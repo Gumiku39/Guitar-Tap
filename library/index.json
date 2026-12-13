@@ -27,6 +27,15 @@
       "path": "library/songs/nashimoto-ui-narenohate/1.guitartap",
       "bytes": 19053040,
       "sha256": "a0f967dbfcbb3622295d797b41fe949c4be5995b2fb736c28dfafbc7e7d306f5"
+    },
+    {
+      "id": "ling-tosite-sigure-souzou-no-security",
+      "title": "想像のSecurity",
+      "artist": "凛として時雨",
+      "revision": 1,
+      "path": "library/songs/ling-tosite-sigure-souzou-no-security/1.guitartap",
+      "bytes": 18464659,
+      "sha256": "cf67520bbfae838c0becabe3f389ca58d91adcaeb534697c115a5785e651244d"
     }
   ]
 }
