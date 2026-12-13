@@ -44,7 +44,7 @@ class Remote:
     def changed(self):
         out=io.BytesIO()
         with zipfile.ZipFile(ROOT/'library/songs/bridge/2.guitartap') as source, zipfile.ZipFile(out,'w') as target:
-            for name in source.namelist():target.writestr(name,source.read(name))
+            for info in source.infolist():target.writestr(info,source.read(info))
             target.comment=b'test: newer downloadable package distinct from bundled practice'
         return out.getvalue()
 class Check(unittest.TestCase):
