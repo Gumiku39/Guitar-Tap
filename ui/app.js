@@ -46,7 +46,7 @@ function syncVideo(t,force=false){
    video.play().catch(()=>{}).finally(()=>{videoPlayPending=false});
  }
 }
-function stop(){intent++;playing=false;for(const a of allMedia())a.pause();$('play').textContent='播放'}
+function stop(){intent++;playing=false;for(const a of allMedia())a.pause();$('play').textContent='播放';$('play').setAttribute('aria-pressed','false')}
 function align(){
  const rate=Number($('speed').value);
  for(const a of allMedia()){a.playbackRate=rate;a.preservesPitch=true}
@@ -64,7 +64,7 @@ async function start(){
  const token=++intent;
  direct(t);align();
  const batch=[...gain()];
- try{await Promise.all(batch.map(a=>a.play()));if(token!==intent)return;playing=true;syncVideo(t,true);$('play').textContent='暂停'}
+ try{await Promise.all(batch.map(a=>a.play()));if(token!==intent)return;playing=true;syncVideo(t,true);$('play').textContent='暂停';$('play').setAttribute('aria-pressed','true')}
  catch(ex){if(token!==intent)return;stop();logMsg('播放失败：'+ex.message)}
 }
 function toggle(){playing||gain().some(a=>!a.paused)?stop():start()}
@@ -111,12 +111,101 @@ async function openSong(id){
 }
 function text(svgEl,x,y,label,cls){const el=svg('text',{x,y,class:cls},label);svgEl.append(el);return el}
 function line(root,x1,y1,x2,y2,cls){const l=svg('line',{x1,y1,x2,y2,class:cls});root.append(l);return l}
-function makeRow(first){
- const tabTracks=score.tracks.filter(t=>t.notation!=='audio');
- const count=Math.min(2,score.measures.length-first), H=43+tabTracks.length*125, W=1000, pad=93, width=(W-pad-20)/count;
+// Keys mirror the v1 validator. An absent mark is deliberately not inferred.
+const techniques={
+ 'dead':['×','闷音 / 死音','轻触弦消除音高，拨出短促的打击声'],
+ 'palm-mute':['P.M.','掌根制音','右手掌缘轻压琴桥附近的弦，保留音高'],
+ 'let-ring':['let ring','自然延响','让已拨的弦继续振动，不要提前制音'],
+ tie:['延','延音线','同弦同品，弧线终点不重新拨弦'],
+ slide:['sl.','滑音','按弦手指沿同一根弦滑至目标品位'],
+ 'hammer-on':['H','击弦','左手击向更高品位，右手不重复拨弦'],
+ 'pull-off':['P','勾弦','左手勾离琴弦，带出较低品位的音'],
+ vibrato:['~~~','揉弦','反复轻微改变弦的张力，让音高波动'],
+ harmonic:['N.H.','自然泛音','轻触泛音节点，拨响后松开触弦手指'],
+ 'artificial-harmonic':['A.H.','人工泛音','按住品位，在对应节点触弦并拨响'],
+ bend:['↑full','推弦','向上推高音高；½ 为半音，full 为全音'],
+ release:['↓full','回弦','将已推高的音回落指定幅度'],
+ tap:['T','点弦','用拨弦手的手指敲击指板发音'],
+ staccato:['•','断奏','发音后迅速止弦，让相邻音分离'],
+ accent:['>','重音','比周围的音更有力地拨响'],
+ tremolo:['///','震音','在该音时值内快速反复拨弦'],
+ ghost:['g','弱音 / 幽灵音','轻奏括号内的音，区别于不重拨的延音落点']
+};
+for(const [symbol,name,tip] of Object.values(techniques)){
+ const key=div('span',null,'tech-key');key.title=tip;
+ key.append(div('strong',symbol),div('span',name));
+ $('technique-legend').append(key);
+}
+const bendAmounts=['','½','full','1½','2','2½','3'];
+const tabSpacing=16, barInset=26, barTail=12;
+function describeEvent(e){
+ const tips=[], marks=new Map();
+ for(const n of e.notes){
+   const keys=n.technique?[n.technique]:[];
+   keys.push(...(n.articulations||[]));
+   const names=[];
+   for(const k of keys){
+     let [symbol,name]=techniques[k];
+     if(k==='bend'||k==='release'){
+       const amount=n.bendSemitones??2;
+       symbol=symbol[0]+bendAmounts[amount];name+=' '+amount+' 个半音';
+     }
+     if(k!=='dead')marks.set(k+symbol,{k,symbol});
+     names.push(name);
+   }
+   if(n.to)names.push('至第 '+n.to.bar+' 小节 '+n.to.fret+' 品');
+   if(!n.attack)names.push('不重新拨弦');
+   tips.push(n.string+' 弦'+(keys.includes('dead')?'':' '+n.fret+' 品')+(names.length?' · '+names.join('、'):''));
+ }
+ return {tip:tips.join('；')||'休止',marks:[...marks.values()]};
+}
+function drawLink(g,n,from,to,y){
+ if(to<=from)return;
+ let link;
+ if(n.technique==='slide'){
+   const dy=n.fret<n.to.fret?4:-4;
+   link=line(g,from,y+dy,to,y-dy,'tech-link slide');
+ }else{
+   const mid=(from+to)/2, lift=Math.min(13,(to-from)*.55);
+   link=svg('path',{d:'M '+from+' '+(y-2)+' Q '+mid+' '+(y-2-lift)+' '+to+' '+(y-2),class:'tech-link '+n.technique});
+   g.append(link);
+ }
+ link.setAttribute('data-technique',n.technique);
+ link.setAttribute('fill','none');link.setAttribute('stroke','#91cabc');
+ link.append(svg('title',{},techniques[n.technique][1]+' · '+n.string+' 弦 '+n.fret+' → '+n.to.fret+' 品'));
+}
+function makeRow(first,tabTracks){
+ const count=Math.min(2,score.measures.length-first), pad=93;
+ let width=(1000-pad-20)/count;
+ // Keep time proportional across voices. Expand dense bars rather than
+ // compressing double-digit frets and their parentheses into one another.
+ for(const {events} of tabTracks)for(const e of events){
+   const m=score.measures[e.bar-1];
+   width=Math.max(width,barInset+barTail+38*m.numerator*3840/m.denominator/e.duration);
+ }
+ const W=pad+width*count+20;
+ function xAt(i,tick){const m=score.measures[i];return pad+(i-first)*width+barInset+(width-barInset-barTail)*tick/(m.numerator*3840/m.denominator)}
+ let H=43;
+ for(const track of tabTracks){
+   const ends=[];
+   track.columns=track.events.map(e=>{
+     const x=xAt(e.bar-1,e.tick),{marks,tip}=describeEvent(e);
+     // Independent lanes prevent long labels, e.g. let ring, covering
+     // neighbouring labels. Identical chord marks share a single glyph.
+     for(const mark of marks){
+       const half=mark.symbol.length*3.6+4;
+       let lane=0;while(ends[lane]>x-half)lane++;
+       mark.lane=lane;ends[lane]=x+half;
+     }
+     return {e,x,marks,tip};
+   });
+   track.start=H-5;
+   track.top=H+13+ends.length*15;
+   H=track.top+5*tabSpacing+55;
+ }
  const el=div('div',null,'row'), root=svg('svg',{viewBox:'0 0 '+W+' '+H,role:'group','aria-label':'第 '+(first+1)+' 至 '+(first+count)+' 小节'});el.append(root);
- const bars=[], notesTriggers=[], coords=new Map(), links=[];
- function xAt(i,tick){const m=score.measures[i];return pad+(i-first)*width+14+(width-29)*tick/(m.numerator*3840/m.denominator)}
+ if(W>1000)root.style.minWidth=Math.ceil(W*.9)+'px';
+ const bars=[], notesTriggers=[];
  for(let j=0;j<count;j++){
    const i=first+j,m=score.measures[i],x=pad+j*width;
    const bg=svg('rect',{x,y:30,width,height:H-33}); root.append(bg);bars.push({i,bg});
@@ -126,20 +215,36 @@ function makeRow(first){
    btn.addEventListener('click',()=>selectBar(i));btn.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();selectBar(i)}});root.append(btn);
  }
  line(root,pad+width*count,37,pad+width*count,H-9,'staff');
- tabTracks.forEach((t,n)=>{
-   const top=52+n*125,g=svg('g',{'data-track':t.id});root.append(g);
-   text(g,10,top-9,t.name+(t.capo?' C'+t.capo:''),'track-name');
-   for(let s=0;s<6;s++){line(g,pad,top+s*11,pad+width*count,top+s*11,'staff');text(g,39,top+s*11+3,midiName(t.tuning[s]),'hint')}
-   const buckets=new Map();
-   for(const e of t.events){
-     const i=e.bar-1;if(i<first||i>=first+count)continue;
-     const x=xAt(i,e.tick),y=top+63,stemX=x+4;
+ // The playhead must not obscure a fret or a dead-note cross when paused.
+ const cursor=line(root,pad,30,pad,H-5,'cursor');cursor.setAttribute('visibility','hidden');
+ tabTracks.forEach(({t,top,start,columns,incoming})=>{
+   const g=svg('g',{'data-track':t.id});root.append(g);
+   const fullName=t.name+(t.capo?' C'+t.capo:'');
+   const name=text(g,10,top-14,fullName.length>7?fullName.slice(0,6)+'…':fullName,'track-name');
+   name.append(svg('title',{},fullName));
+   for(let s=0;s<6;s++){line(g,pad,top+s*tabSpacing,pad+width*count,top+s*tabSpacing,'staff');text(g,39,top+s*tabSpacing+3,midiName(t.tuning[s]),'hint')}
+   const buckets=new Map(), links=svg('g');g.append(links);
+   const stringY=n=>top+(n.string-1)*tabSpacing;
+   const endpoint=n=>xAt(n.to.bar-1,n.to.tick)-(n.to.fret>=10?17:13);
+   for(const n of incoming)drawLink(links,n,pad+2,endpoint(n),stringY(n));
+   for(const {e,x,marks,tip} of columns){
+     const i=e.bar-1,y=top+5*tabSpacing+12,stemX=x+4;
      if(e.notes.length){
+       for(const {k,symbol,lane} of marks){
+         const mark=text(g,x,top-15-lane*15,symbol,'marker tech-symbol');
+         mark.setAttribute('data-technique',k);mark.setAttribute('text-anchor','middle');
+         mark.setAttribute('aria-label',techniques[k][1]+' · '+tip);
+       }
        for(const v of e.notes){
-         const ny=top+(v.string-1)*11+4;
-         const f=text(g,x,ny,v.attack?String(v.fret):'('+v.fret+')','fret'+(v.attack?'':' noattack'));f.setAttribute('text-anchor','middle');
-         coords.set(t.id+'/'+e.bar+'/'+e.tick+'/'+v.string,[x,ny-4]);
-         if(v.to)links.push({g,tid:t.id,n:v,x,y:ny-4});
+         const ny=stringY(v),dead=v.articulations?.includes('dead'),ghost=v.articulations?.includes('ghost');
+         const label=dead?'×':!v.attack||ghost?'('+v.fret+')':String(v.fret);
+         const f=text(g,x,ny+5,label,'fret'+(v.attack?'':' noattack')+(dead?' dead':'')+(ghost?' ghost':''));
+         f.setAttribute('text-anchor','middle');
+         if(dead)f.setAttribute('data-technique','dead');
+         if(v.to){
+           const end=v.to.bar<=first+count?endpoint(v):W-20;
+           drawLink(links,v,x+label.length*4+3,end,ny);
+         }
        }
        if(e.value>1)line(g,stemX,y,stemX,y+22,'stem');
        if(e.value<=2)g.append(svg('ellipse',{cx:stemX-3,cy:y+3,rx:4.3,ry:2.6,class:'symbol'}));
@@ -156,7 +261,7 @@ function makeRow(first){
        }
      }
      for(let d=0;d<e.dots;d++)g.append(svg('circle',{cx:x+11+d*5,cy:y+8,r:1.5,fill:'#cad4cf'}));
-     notesTriggers.push({i,x,top,e});
+     notesTriggers.push({i,x,top,start,e,tip});
    }
    for(const group of buckets.values()){
      for(let i=0;i<group.length;i++){
@@ -169,21 +274,31 @@ function makeRow(first){
      }
    }
  });
- for(const item of links){
-   const {g,tid,n,x,y}=item, q=n.to, target=coords.get(tid+'/'+q.bar+'/'+q.tick+'/'+n.string);
-   const end=target?target[0]-12:W-20, ey=target?target[1]:y;
-   if(n.technique==='tie')g.append(svg('path',{d:'M '+(x+8)+' '+(y-5)+' Q '+((x+end)/2)+' '+(y-21)+' '+end+' '+(ey-5),class:'symbol'}));
-   else line(g,x+10,y+(n.fret<q.fret?3:-4),end,ey+(n.fret<q.fret?-5:4),'symbol');
-   text(g,x+10,y-9,n.technique==='slide'?'sl.':'延','marker');
- }
  for(const n of notesTriggers){
-   const hit=svg('rect',{x:n.x-9,y:n.top-5,width:19,height:98,class:'column','aria-label':'定位第 '+(n.i+1)+' 小节的音符'});
+   const hit=svg('rect',{x:n.x-18,y:n.start,width:36,height:n.top-n.start+5*tabSpacing+39,class:'column',role:'button','aria-label':'定位第 '+(n.i+1)+' 小节的音符：'+n.tip});
+   hit.append(svg('title',{},n.tip));
    hit.addEventListener('click',()=>{selected=n.i;$('bar').value=String(n.i);if(interval)setLoop(true,false);paintBars();seek(timing(n.i,n.e.tick))});root.append(hit);
  }
- const cursor=line(root,pad,30,pad,H-5,'cursor');cursor.setAttribute('visibility','hidden');
  return {el,root,cursor,bars,first,count,pad,width};
 }
-function render(){rows=[];const box=$('notation');box.replaceChildren();for(let i=0;i<score.measures.length;i+=2){const r=makeRow(i);rows.push(r);box.append(r.el)}paintBars()}
+function render(){
+ const box=$('notation');box.replaceChildren();
+ const groups=Array.from({length:Math.ceil(score.measures.length/2)},()=>[]);
+ for(const t of score.tracks){
+   if(t.notation==='audio')continue;
+   const byRow=groups.map(group=>{const row={t,events:[],incoming:[]};group.push(row);return row});
+   for(const e of t.events){
+     const row=Math.floor((e.bar-1)/2);
+     byRow[row].events.push(e);
+     for(const n of e.notes)if(n.to){
+       const dest=Math.floor((n.to.bar-1)/2);
+       if(row!==dest)byRow[dest].incoming.push(n);
+     }
+   }
+ }
+ rows=groups.map((tracks,i)=>makeRow(i*2,tracks));
+ box.append(...rows.map(r=>r.el));paintBars();
+}
 function paintBars(){
  for(const r of rows){
    for(const b of r.bars)b.bg.setAttribute('class',interval&&b.i>=interval[0]&&b.i<interval[1]?'loopzone':b.i===selected?'selected-bar':'');
@@ -196,8 +311,13 @@ function drawCursor(scroll){
  if(prevRow>=0&&prevRow!==ri)rows[prevRow]?.cursor.setAttribute('visibility','hidden');
  if(r){
    const frac=Math.max(0,Math.min(1,(t-starts[i])/(starts[i+1]-starts[i])));
-   const x=r.pad+r.width*(i-r.first)+14+(r.width-29)*frac;
+   const x=r.pad+r.width*(i-r.first)+barInset+(r.width-barInset-barTail)*frac;
    r.cursor.setAttribute('x1',x);r.cursor.setAttribute('x2',x);r.cursor.setAttribute('visibility','visible');
+   if(r.el.scrollWidth>r.el.clientWidth){
+     const actual=x*r.root.clientWidth/r.root.viewBox.baseVal.width;
+     const left=actual-r.el.scrollLeft;
+     if(left<20||left>r.el.clientWidth-30)r.el.scrollLeft=Math.max(0,actual-r.el.clientWidth*.3);
+   }
    if(scroll&&ri!==prevRow&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)r.el.scrollIntoView({block:'nearest',behavior:'smooth'});
    else if(scroll&&ri!==prevRow)r.el.scrollIntoView({block:'nearest'});
    prevRow=ri;
@@ -360,7 +480,7 @@ $('import-file').onchange=async e=>{
 };
 $('search').oninput=listing;$('refresh').onclick=sync;
 window.addEventListener('keydown',e=>{
- if(!score||/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName)||e.target.isContentEditable||e.repeat||e.altKey||e.ctrlKey||e.metaKey)return;
+ if(!score||/^(INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY)$/.test(e.target.tagName)||e.target.isContentEditable||e.repeat||e.altKey||e.ctrlKey||e.metaKey)return;
  if(e.code==='Space'){e.preventDefault();toggle()}
  if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
    e.preventDefault();const i=Math.floor(locate(now())/2)*2+(e.key==='ArrowLeft'||e.key==='ArrowUp'?-2:2);

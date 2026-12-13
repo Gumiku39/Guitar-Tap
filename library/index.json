@@ -36,6 +36,15 @@
       "path": "library/songs/ling-tosite-sigure-souzou-no-security/1.guitartap",
       "bytes": 18464659,
       "sha256": "cf67520bbfae838c0becabe3f389ca58d91adcaeb534697c115a5785e651244d"
+    },
+    {
+      "id": "technique-practice",
+      "title": "吉他技巧练习",
+      "artist": "GuitarTap 原创示例",
+      "revision": 1,
+      "path": "library/songs/technique-practice/1.guitartap",
+      "bytes": 233270,
+      "sha256": "c4e00b5066ea9938d28aa248ccc6a75667435a62b22e81b3664369a8af87f2d3"
     }
   ]
 }

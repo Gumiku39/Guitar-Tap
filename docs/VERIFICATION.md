@@ -23,3 +23,5 @@
 1.0.2：覆盖同步过后断网首次点内置示例、刷新等待期间打开内置曲目、同目录 `.guitartap` 启动自动发现、坏文件跳过及移走后刷新。浏览器跟练回归通过；新版本仍待 Windows 实机复验。
 
 1.1.0：用原创合成 WebM 在无外部请求的浏览器环境验证双向定位、偏移对齐、0.65× 音高保留、暂停、循环和适配窄窗口；同一测试还覆盖三轨任意组合、单听、音量、三个声音来源与静音视频跟随。开发机可运行 `GUITARTAP_CHROMIUM=/path/to/chromium python tests/browser_video.py`（需 FFmpeg、Playwright）。尚未在 Windows Edge 或用户自己的练习视频上复验。
+
+1.2.0：新增原创《吉他技巧练习》用于核对连奏及演奏记号。开发机回归使用 `python -m unittest discover -s tests -p "test_*.py"`、`GUITARTAP_CHROMIUM=/path/to/chromium python tests/browser_notation.py`，保留旧版跟练和视频/多轨测试。Windows 新版本实机验收尚未完成。

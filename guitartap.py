@@ -13,6 +13,9 @@ SHA=re.compile(r'[a-f0-9]{64}\Z')
 REF=re.compile(r'[a-f0-9]{40}\Z')
 DURATIONS={str(d)+str(dots): 3840//d*(2**(dots+1)-1)//(2**dots) for d in (1,2,4,8,16,32,64) for dots in range(3)}
 LABELS={'transcribed','inferred','arranged'}
+LINKS=('slide','tie','hammer-on','pull-off')
+ARTICULATIONS=('dead','palm-mute','let-ring','vibrato','harmonic','artificial-harmonic',
+               'bend','release','tap','staccato','accent','tremolo','ghost')
 def need(ok,msg):
     if not ok: raise ValueError(msg)
 def integer(n,lo,hi):
@@ -78,15 +81,34 @@ def verify_score(m):
             for n in ns:
                 need(isinstance(n,dict) and integer(n.get('string'),1,6) and n['string'] not in used and integer(n.get('fret'),0,36) and type(n.get('attack')) is bool,'弦号、品位或拨弦状态无效')
                 used.add(n['string'])
-                need('technique' not in n or n['technique'] in ('slide','tie'),'未识别的演奏技巧')
+                techniques=n.get('articulations',[])
+                need(isinstance(techniques,list) and len(techniques)<=len(ARTICULATIONS)
+                     and all(a in ARTICULATIONS for a in techniques)
+                     and len(set(techniques))==len(techniques),'演奏标记须为不重复的已知技巧列表')
+                if 'bendSemitones' in n:
+                    need(('bend' in techniques or 'release' in techniques)
+                         and integer(n['bendSemitones'],1,6),'推弦或回弦幅度须为 1–6 个半音')
+                technique=n.get('technique')
+                need('technique' not in n or technique in LINKS,'未识别的演奏技巧')
+                # v1 slide/tie labels may lack an endpoint; never infer one.
+                if technique in ('hammer-on','pull-off'):
+                    need('to' in n,'击弦或勾弦须指定落点')
                 if 'to' in n:
                     to=n['to']
-                    need(n.get('technique') in ('slide','tie') and isinstance(to,dict) and integer(to.get('bar'),e['bar'],len(bars)) and integer(to.get('tick'),0,lengths[to['bar']-1]-1) and integer(to.get('fret'),0,36) and (to['bar'],to['tick'])>(e['bar'],at),'延音/滑音落点无效')
-                    need(n['technique']!='tie' or to['fret']==n['fret'],'延音须同弦同品')
-                    link.append((to['bar'],to['tick'],n['string'],to['fret'],n['technique']))
+                    need(technique in LINKS and isinstance(to,dict)
+                         and integer(to.get('bar'),e['bar'],len(bars))
+                         and integer(to.get('tick'),0,lengths[to['bar']-1]-1)
+                         and integer(to.get('fret'),0,36)
+                         and (to['bar'],to['tick'])>(e['bar'],at),'技巧落点无效')
+                    need(technique!='tie' or to['fret']==n['fret'],'延音须同弦同品')
+                    if technique in ('hammer-on','pull-off'):
+                        need(to.get('string',n['string'])==n['string'],'击弦或勾弦须在同弦上')
+                        need(to['fret']>n['fret'] if technique=='hammer-on' else to['fret']<n['fret'],
+                             '击弦须升品，勾弦须降品')
+                    link.append((to['bar'],to['tick'],n['string'],to['fret']))
         need(offsets==lengths,'每轨每小节必须以音符或休止填满')
         notes={(e['bar'],e['tick'],n['string'],n['fret']):n for e in ev for n in e['notes']}
-        need(all((bar,at,s,f) in notes and not notes[(bar,at,s,f)]['attack'] for bar,at,s,f,_ in link),'延音/滑音缺少不重新拨弦的落点')
+        need(all(k in notes and not notes[k]['attack'] for k in link),'连线须指向同弦指定品位且不重新拨弦的落点')
     need(any(t.get('notation','tab')=='tab' for t in tracks),'至少需要一轨六线谱')
     tags=m.get('annotations',[])
     need(isinstance(tags,list) and len(tags)<=512,'段落注释无效')

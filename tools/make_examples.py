@@ -1,8 +1,9 @@
-"""Generate two original exercises; bundled audio is synthesized, never a recording."""
+"""Generate the original bundled exercises; bundled audio is synthesized, never a recording."""
 import array, importlib.util, io, json, math, sys, wave, zipfile, hashlib
 from pathlib import Path
 P=Path(__file__).resolve().parents[1];sys.path.insert(0,str(P))
 from guitartap import verify_pack, verify_index, DURATIONS
+from tools.make_technique_demo import make as make_technique_demo
 tuning=[64,59,55,50,45,40]
 def bpm_time(b,t):return t*60/(b['bpm']*960)
 def build(id,title,revision,two):
@@ -67,5 +68,13 @@ def build(id,title,revision,two):
 if __name__=='__main__':
     build('bridge','跨小节练习',1,True)
     songs=[build('bridge','跨小节练习',2,True),build('pulse','单轨节奏练习',1,False)]
+    technique_blob=make_technique_demo()
+    technique=verify_pack(technique_blob)
+    technique_path='library/songs/technique-practice/1.guitartap'
+    dest=P/technique_path
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    dest.write_bytes(technique_blob)
+    songs.append({k:technique[k] for k in ('id','title','artist','revision')} |
+                 dict(path=technique_path,sha256=hashlib.sha256(technique_blob).hexdigest(),bytes=len(technique_blob)))
     ix=verify_index(dict(schemaVersion=1,songs=songs))
     (P/'library/index.json').write_text(json.dumps(ix,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
