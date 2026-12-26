@@ -1,8 +1,10 @@
 """Local GuitarTap player: no dependencies, no accounts, binds only to loopback."""
-import argparse, hashlib, io, json, mimetypes, os, re, shutil, subprocess, tempfile, threading, urllib.request, webbrowser, zipfile, wave, zlib, lzma
+import argparse, hashlib, io, json, mimetypes, os, re, subprocess, tempfile, threading, urllib.request, webbrowser, zipfile, wave, zlib, lzma
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
+from contextlib import suppress
+from uuid import uuid4
 
 ROOT=Path(__file__).resolve().parent
 REPO='Gumiku39/Guitar-Tap'
@@ -168,6 +170,24 @@ def main_revision(advertisement):
         offset=end
     raise ValueError('Git 曲库仓库响应不完整')
 
+MAX_MEDIA = 8 * 1024**3
+VIDEO_TYPES = {'mp4':'video/mp4', 'webm':'video/webm', 'm4v':'video/mp4',
+               'mov':'video/quicktime', 'mkv':'video/x-matroska'}
+MEDIA_TYPES = {**VIDEO_TYPES, 'mp3':'audio/mpeg', 'm4a':'audio/mp4', 'aac':'audio/aac',
+               'ogg':'audio/ogg', 'opus':'audio/ogg', 'wav':'audio/wav', 'flac':'audio/flac',
+               'oga':'audio/ogg', 'weba':'audio/webm'}
+
+def byte_range(header, size):
+    if not header:
+        return 0, size
+    match = re.fullmatch(r'bytes=([0-9]{0,20})-([0-9]{0,20})', header)
+    if not match or not any(match.groups()):
+        return None
+    start = int(match[1]) if match[1] else max(0, size - int(match[2]))
+    stop = min(size, int(match[2]) + 1) if match[1] and match[2] else size
+    if start < stop:
+        return start, stop
+
 class Library:
     def __init__(self,path, read=download, folder=ROOT):
         self.path=Path(path);self.read=read;self.lock=threading.RLock(); self.sync_lock=threading.Lock(); self.active={}
@@ -228,6 +248,105 @@ class Library:
                 if s['id'] not in merged or s['revision']>=merged[s['id']]['revision']:
                     merged[s['id']]=s
             return list(merged.values())
+    def song_folder(self, k):
+        need(ident(k), '曲目 ID 无效')
+        songs = self.path / 'songs'
+        disk = songs / k
+        # Also reject Windows junctions and reserved device names.
+        need(not re.fullmatch('con|prn|aux|nul|com[0-9]|lpt[0-9]', k) and not disk.is_symlink() and
+             disk.resolve().parent == songs.resolve() and songs.resolve().parent == self.path.resolve(),
+             '曲目目录无效')
+        return disk
+
+    def media_info(self, k):
+        disk = self.song_folder(k)
+        meta = disk / 'media.json'
+        if not meta.is_file() or meta.is_symlink():
+            return None
+        try:
+            info = jdata(meta.read_bytes())
+            ext = info['ext']
+            token = info['token']
+            if ext not in MEDIA_TYPES or not re.fullmatch('[a-f0-9]{32}', token):
+                return None
+            path = disk / f'source-{token}.{ext}'
+            if path.is_symlink() or not path.is_file() or not integer(info['size'],1,MAX_MEDIA) or path.stat().st_size != info['size']:
+                return None
+            offset = info.get('offset')
+            if offset is not None and (type(offset) not in (float,int) or not -3600 <= offset <= 3600):
+                return None
+            return info
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    def media_description(self, k):
+        with self.lock:
+            info = self.media_info(k)
+            if info:
+                return dict(url=f"/api/media?id={k}&v={info['token']}",
+                            kind='video' if info['ext'] in VIDEO_TYPES else 'audio',
+                            offset=info.get('offset'))
+
+    def save_media(self, k, ext, stream, size):
+        disk = self.song_folder(k)
+        need(ext in MEDIA_TYPES, '请选择支持的视频或音频格式')
+        need(0 < size <= MAX_MEDIA, '原声文件须大于零且不超过 8 GiB')
+        need(any(s['id'] == k for s in self.songs()), '找不到该曲目')
+        disk.mkdir(parents=True, exist_ok=True)
+        token = uuid4().hex
+        path = disk / f'source-{token}.{ext}'
+        # Publish the pointer only after the entire upload has reached disk.
+        # A second selection can replace a video while the first one is playing.
+        published = False
+        out = path.open('xb')
+        try:
+            with out:
+                left = size
+                while left:
+                    chunk = stream.read(min(left, 1024*1024))
+                    need(chunk, '原声文件传输中断')
+                    out.write(chunk)
+                    left -= len(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+            with self.lock:
+                # A video association must survive moving the loose package.
+                # Promote only the verified sidecar, never a conflicting revision.
+                if k in self.folder_entries:
+                    entry = self.folder_entries[k][0]
+                    if entry in self.songs() and entry not in self.local['songs']:
+                        cached = disk / (str(entry['revision']) + '.guitartap')
+                        data = cached.read_bytes()
+                        need(hashlib.sha256(data).hexdigest() == entry['sha256'], '曲谱缓存不匹配，请重新导入曲谱')
+                        self.import_local(data)
+                old = self.media_info(k)
+                info = dict(token=token, ext=ext, size=size, offset=None)
+                atomic(disk/'media.json', json.dumps(info).encode())
+                published = True
+                if old:
+                    with suppress(OSError):
+                        (disk / f"source-{old['token']}.{old['ext']}").unlink()
+                return self.media_description(k)
+        finally:
+            if not published:
+                path.unlink(missing_ok=True)
+
+    def save_offset(self, k, seconds):
+        need(-3600 <= seconds <= 3600, '偏移须在一小时以内')
+        with self.lock:
+            info = self.media_info(k)
+            need(info, '曲目尚未保存原声')
+            info['offset'] = round(seconds, 3)
+            atomic(self.song_folder(k)/'media.json', json.dumps(info).encode())
+            return self.media_description(k)
+
+    def open_media(self, k, version):
+        with self.lock:
+            info = self.media_info(k)
+            need(info and (not version or version == info['token']), '原声文件已移走或更换')
+            path = self.song_folder(k) / f"source-{info['token']}.{info['ext']}"
+            return path.open('rb'), MEDIA_TYPES[info['ext']]
+
     def import_local(self,b):
         with self.lock:
             m=verify_pack(b)
@@ -235,7 +354,7 @@ class Library:
             old=next((s for s in self.songs() if s['id']==k),None)
             digest=hashlib.sha256(b).hexdigest()
             need(not old or v>old['revision'] or (v==old['revision'] and old['sha256']==digest),'同名曲目已有这个或更高修订，更新请增加修订号')
-            disk=self.path/'songs'/k
+            disk=self.song_folder(k)
             target=disk/(str(v)+'.guitartap')
             need(not target.exists() or hashlib.sha256(target.read_bytes()).hexdigest()==digest,'本机已有不同内容的同一修订')
             entry={field:m[field] for field in ('id','revision','title','artist')}
@@ -266,7 +385,7 @@ class Library:
             st=self.state
             s=next((x for x in self.songs() if x['id']==k),None)
             need(s is not None,'找不到该曲目')
-            disk=self.path/'songs'/k
+            disk=self.song_folder(k)
             rev=s['revision']; name=disk/(str(rev)+'.guitartap'); warning=''
             bundled=self.bundled.get((k,rev,s['sha256']))
             folder=self.folder_entries.get(k)
@@ -296,11 +415,19 @@ class Library:
                     except Exception:continue
                     warning=f'新版打开失败，已用缓存修订 r{m["revision"]}：{ex}';break
                 else: raise ValueError(f'曲目未缓存或包无效：{ex}') from ex
-            if not warning and not bundled and not sidecar and name.exists():
-                atomic(name.with_suffix('.verified.json'),json.dumps(s,ensure_ascii=False).encode())
+            if not warning:
+                try:
+                    if bundled or sidecar:
+                        need(not name.exists() or hashlib.sha256(name.read_bytes()).hexdigest()==s['sha256'],
+                             '本机已有不同内容的同一修订，已保留原文件')
+                        if not name.exists():
+                            atomic(name,b)
+                    atomic(name.with_suffix('.verified.json'),json.dumps(s,ensure_ascii=False).encode())
+                except (OSError,ValueError) as ex:
+                    warning=f'可继续播放，缓存保存失败：{ex}'
             key=f"{k}/{m['revision']}/{hashlib.sha256(b).hexdigest()[:16]}"
             self.active={**dict(list(self.active.items())[-1:]),key:b}
-            return {'score':m,'key':key,'message':warning}
+            return {'score':m,'key':key,'message':warning,'media':self.media_description(k)}
     def audio(self,key,track):
         with self.lock:
             need(key in self.active and ident(track),'试听不存在')
@@ -309,22 +436,34 @@ class Library:
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
     def send_body(self,data,kind,code=200,ranges=False):
-        size=len(data);rng=self.headers.get('Range',''); extra=[]
-        if ranges and rng:
-            match=re.fullmatch(r'bytes=(\d+)-(\d*)',rng)
-            if not match or int(match[1])>=size:
-                self.send_response(416);self.send_header('Content-Range',f'bytes */{size}');self.end_headers();return
-            start=int(match[1]);end=min(size-1,int(match[2]) if match[2] else size-1)
-            if end<start:
-                self.send_response(416);self.send_header('Content-Range',f'bytes */{size}');self.end_headers();return
-            data=data[start:end+1]; code=206;extra=[('Content-Range',f'bytes {start}-{end}/{size}')]
-        self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)))
+        size = len(data) if isinstance(data,bytes) else os.fstat(data.fileno()).st_size
+        rng = self.headers.get('Range') if ranges else None
+        span = byte_range(rng, size)
+        if span is None:
+            self.send_response(416)
+            self.send_header('Content-Range',f'bytes */{size}')
+            self.end_headers()
+            return
+        start,stop = span
+        self.send_response(206 if rng else code)
+        self.send_header('Content-Type',kind)
+        self.send_header('Content-Length',str(stop-start))
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Security-Policy',"default-src 'self'; media-src 'self' blob:; style-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
         if ranges:self.send_header('Accept-Ranges','bytes')
-        for k,v in extra:self.send_header(k,v)
-        self.end_headers();self.wfile.write(data)
+        if rng:self.send_header('Content-Range',f'bytes {start}-{stop-1}/{size}')
+        self.end_headers()
+        if isinstance(data,bytes):
+            self.wfile.write(data[start:stop])
+            return
+        data.seek(start)
+        left = stop-start
+        while left:
+            chunk = data.read(min(left, 256*1024))
+            if not chunk:break
+            self.wfile.write(chunk)
+            left -= len(chunk)
     def send_json(self,obj,status=200):
         self.send_body(json.dumps(obj,ensure_ascii=False).encode(),'application/json; charset=utf-8',status)
     def origin(self):
@@ -334,7 +473,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             origin=self.origin()
             need(self.headers.get('Host')==origin and self.headers.get('Origin')=='http://'+origin,'不是本机播放窗口发起的请求')
-            need(urlsplit(self.path).path=='/api/import' and self.headers.get('Content-Type')=='application/octet-stream','不支持该导入方式')
+            u=urlsplit(self.path)
+            q=parse_qs(u.query)
+            song=q.get('id',[''])[0]
+            if u.path=='/api/offset':
+                return self.send_json(self.server.library.save_offset(song,float(q.get('seconds',[''])[0])))
+            need(self.headers.get('Content-Type')=='application/octet-stream','不支持该导入方式')
+            if u.path=='/api/media':
+                size=int(self.headers.get('Content-Length',0))
+                return self.send_json(self.server.library.save_media(song,q.get('ext',[''])[0].lower(),self.rfile,size))
+            need(u.path=='/api/import','不支持该导入方式')
             size=int(self.headers.get('Content-Length',0)); need(0<size<=MAX,'练习包大小超限')
             return self.send_json(self.server.library.import_local(self.rfile.read(size)))
         except (ConnectionError,BrokenPipeError):pass
@@ -348,6 +496,10 @@ class Handler(BaseHTTPRequestHandler):
             if u.path=='/api/list': return self.send_json({'songs':l.songs(),'mode':'cache' if l.state['ref'] else 'demo'})
             if u.path=='/api/sync': return self.send_json(l.sync())
             if u.path=='/api/open': return self.send_json(l.open(q.get('id',[''])[0]))
+            if u.path=='/api/media':
+                stream,kind = l.open_media(q.get('id',[''])[0], q.get('v',[''])[0])
+                with stream:
+                    return self.send_body(stream,kind,ranges=True)
             if u.path=='/api/audio': return self.send_body(l.audio(q.get('key',[''])[0],q.get('track',[''])[0]),'audio/wav',ranges=True)
             files={'/':'index.html','/app.js':'app.js','/mixer.js':'mixer.js','/style.css':'style.css'}
             if u.path in files:

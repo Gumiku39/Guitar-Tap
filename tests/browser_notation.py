@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
     expect(page.locator('#technique-legend')).to_contain_text('闷音')
     expect(page.locator('#technique-legend')).to_contain_text('延音')
     page.locator('#technique-guide summary').click()
-    page.locator('#bar').select_option('2')
+    page.get_by_role('button',name='跳到第 3 小节',exact=True).click()
     expect(page.locator('#clock')).to_contain_text('00:04.8')
     page.locator('#play').click()
     expect(page.locator('#play')).to_have_text('暂停')

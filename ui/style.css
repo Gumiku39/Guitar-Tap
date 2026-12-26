@@ -10,8 +10,7 @@
   --accent: #5ee1c1;
   --tint: #19332f;
   --warm: #ffc36b;
-  --pad: clamp(16px, 2.1vw, 36px);
-  --sticky: 78px;
+  --sticky: 12px;
   font: 14px/1.5 "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
   background: var(--bg);
   color: var(--text);
@@ -22,8 +21,7 @@
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 :empty:is(#open-status, #playing-status), #compare:disabled,
-.offset:has(:disabled), main:has(#player[hidden]) .files, main:has(#player:not([hidden])) .welcome { display: none }
-body { margin: 0; display: grid; grid-template-columns: clamp(215px,17.5vw,280px) minmax(0,1fr); min-height: 100vh }
+.offset:has(:disabled), main:has(#player:not([hidden])) .welcome { display: none }
 button, input, select { min-width: 0; margin: 0; font: inherit; color: inherit }
 button, .file-button, input:is([type=number],[type=search]), select {
   border: 1px solid var(--line); background: var(--control); color: var(--text);
@@ -42,10 +40,10 @@ small, .local, .help, #meta, #sync-status, #playing-status, #mixer-hint, #video-
 
 /* Library */
 .library {
-  position: sticky; top: 0; display: flex; flex-direction: column; min-width: 0; height: 100vh; height: 100dvh;
+  display: flex; flex-direction: column; min-width: 0; height: 100vh; height: 100dvh;
   padding: 20px 15px 16px; background: var(--side); border-right: 1px solid var(--line); overflow: auto;
 }
-.brand, .library-head, .mast, .files, .tools, .video-heading, .video-actions, .video-timeline {
+.brand, .library-head, .mast, .video-actions, .video-timeline {
   display: flex; align-items: center; gap: 8px;
 }
 .brand { font-size: 21px; letter-spacing: -.8px; padding-left: 2px }
@@ -70,43 +68,22 @@ h2 { margin: 0 0 0 3px; font-size: 15px }
 .import { width: 100%; min-height: 38px }
 .local { margin: 12px 0 0; font-size: 11px; text-align: center }
 
-/* Score header and transport */
-main { align-self: start; min-width: 0; width: 100%; max-width: 1520px; margin-inline: auto; padding: 22px var(--pad) 36px }
-.mast { flex-wrap: wrap; justify-content: space-between; margin-bottom: 16px; gap: 14px }
-.identity { min-width: 0 }
-h1 { margin: 0; font-size: clamp(23px,2vw,32px); letter-spacing: -.025em; line-height: 1.3 }
-#meta:not(:empty) { margin-top: 4px; font-size: 13px }
-.files { flex-wrap: wrap }
-.files .file-button { background: transparent; color: #d5dfe7; min-height: 35px }
-.files .file-button:hover { background: var(--panel) }
+h1 { margin:0; line-height:1.3 }
 .welcome { text-align: center; margin-top: 19vh; color: var(--muted); font-size: 13px }
 .welcome svg { width: min(100%,470px); margin-bottom: 12px }
 .welcome p { margin: 6px 0 }
 .welcome p:first-of-type { font-size: 15px; color: var(--text) }
-.transport {
-  position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 15px;
-  background: var(--panel); min-height: 58px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
-}
-#play { flex: none; background: var(--accent); color: #0d2521; border: 0; min-height: 36px; min-width: 84px; font-weight: 700; font-size: 14px }
+#play { flex: 1; background: var(--accent); color: #0d2521; border: 0; min-height: 36px; min-width: 84px; font-weight: 700; font-size: 14px }
 #play:hover { background: #7debd0 }
 #play::before { content: ""; width: 11px; height: 13px; background: currentColor; clip-path: polygon(0 0,100% 50%,0 100%) }
 #play[aria-pressed=true]::before { clip-path: polygon(0 0,36% 0,36% 100%,64% 100%,64% 0,100% 0,100% 100%,0 100%) }
 #clock, #video-clock { font: 13px/1.5 Consolas, "SFMono-Regular", monospace; white-space: nowrap; font-variant-numeric: tabular-nums }
-#position { flex: 1 1 80px; height: 28px }
-.transport label, .options label { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted) }
-.transport label, #loop { flex: none }
 #loop::before { content: "↻"; font: bold 18px/1 sans-serif }
 button[aria-pressed=true]:not(#play) { color: var(--accent); background: var(--tint); border-color: var(--accent) }
-.options, .selection, .sound { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px }
-.options { padding: 14px 2px 9px; justify-content: space-between }
-.options select { max-width: 150px; background: var(--side) }
-input[type=number] { width: 84px }
-.tools { flex-wrap: wrap; gap: 4px 20px; border-bottom: 1px solid var(--line); padding: 0 2px 7px }
-.tools details[open] { flex: 1 1 100%; min-width: 0; padding-bottom: 10px }
 summary { width: fit-content; padding: 6px 0; color: #d6e1e7; font-size: 13px; font-weight: 600 }
 summary::marker { color: var(--muted); font-size: 11px }
 summary:hover, details[open] summary, details[open] summary::marker { color: var(--accent) }
-#playing-status { margin: 0 0 0 auto }
+
 
 /* Mixer and notation key */
 #mixer-hint { margin: 0 0 8px }
@@ -123,7 +100,7 @@ summary:hover, details[open] summary, details[open] summary::marker { color: var
 /* Keep SVG coordinates in the renderer; all score rows share one paper surface. */
 #notation { grid-area: notation; min-width: 0 }
 .row { overflow-x: auto; padding-block: 5px 10px; border-bottom: 1px solid #262c32; scroll-margin-top: var(--sticky); scrollbar-width: thin }
-.row svg { width: 100%; min-width: 730px; display: block }
+.row svg { width: 100%; min-width: 0; display: block }
 .staff { stroke: #626c77; stroke-width: 1 }
 .row svg > .staff { stroke: #929eab; stroke-width: 1.5 }
 .stem, .beam, .symbol, .slide, .tech-link { stroke: #d4dee8; stroke-width: 1.6; fill: none; stroke-linecap: round }
@@ -139,6 +116,7 @@ summary:hover, details[open] summary, details[open] summary::marker { color: var
 .tech-symbol { text-anchor: middle }
 .tech-link { stroke: var(--warm); stroke-width: 1.3 }
 .row rect:not([class]), .row rect[class=""], .column { fill: transparent }
+.row :is(g,line,text,path) { pointer-events:none }
 .column { cursor: pointer }
 .column:is(:hover,:focus-visible) { fill: #5ee1c126 }
 .column:focus-visible { stroke: var(--accent); stroke-width: 2; outline: none }
@@ -151,70 +129,72 @@ summary:hover, details[open] summary, details[open] summary::marker { color: var
 .help { line-height: 2; margin: 16px 0 0 }
 kbd { padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; font-family: inherit }
 
-/* Local video */
-#practice-grid.with-video {
-  display: grid; grid-template-columns: minmax(0,1fr) minmax(250px,29%);
-  grid-template-areas: "notation video"; gap: 18px; align-items: start;
+/* Practice workspace. The score and dock never share a scroll container. */
+:root { --rail: clamp(214px,17vw,276px); --dock: clamp(290px,23vw,410px); --gap: clamp(12px,1.3vw,24px) }
+body { margin:0; --left:var(--rail); --right:calc(var(--dock) + var(--gap)); }
+body.closed { --left:0px }
+body:has(#deck.folded) main { padding-bottom:130px }
+body:has(#player[hidden],#deck.folded) { --right:0px }
+.library { position:fixed; inset:0 auto 0 0; width:var(--rail); z-index:6; transition: transform .2s; overflow:auto }
+.closed .library { transform:translateX(-100%) }
+#library-toggle { position:fixed; left:var(--left); top:18px; z-index:7; border-radius:0 9px 9px 0; padding:8px 4px; flex-direction:column; font-size:12px; transition:left .2s; color:var(--accent) }
+#library-toggle span { writing-mode:vertical-rl; letter-spacing:3px }
+.closed #library-toggle svg { transform:rotate(180deg) }
+main { margin-left:var(--left); margin-right:var(--right); padding:20px var(--gap) 60px 38px; transition:margin .2s; min-width:0 }
+.mast { align-items:baseline; gap:12px; flex-wrap:wrap; margin:0 0 12px }
+h1 { font-size:clamp(19px,1.55vw,26px); overflow-wrap:anywhere }
+#meta { font-size:12px }
+#deck { position:fixed; right:var(--gap); top:var(--gap); z-index:5; width:var(--dock); max-height:calc(100dvh - var(--gap) * 2); overflow:auto; scrollbar-width:thin; background:var(--panel); border:1px solid var(--line); border-radius:16px; box-shadow:0 12px 36px #0004; overscroll-behavior:contain }
+.deck-head,.deck-row,#preset,.offset { display:flex; align-items:center; gap:8px; justify-content:space-between }
+.deck-head { padding:10px 14px 6px; color:var(--text) }
+#current-bar { margin-right:auto; font-size:12px; color:var(--accent); font-variant-numeric:tabular-nums }
+#fold { min-height:26px; padding:2px 6px; font-size:12px; background:none; border:none; color:var(--muted) }
+.deck-body { padding:6px 14px 14px }
+.deck-row + .deck-row { margin-top:8px }
+.deck-row > button,.deck-row > .file-button { flex:1; font-size:13px }
+.deck-row label { width:108px; justify-content:space-between; display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px }
+#loop-length { width:108px }
+#position { width:100%; display:block; height:24px }
+#clock { display:block; margin-bottom:10px; color:var(--muted); text-align:center }
+#media-preview { position:relative; margin-bottom:6px }
+#media-screen video { width:100%; display:block; aspect-ratio:16/9; max-height:min(32vh,calc(100vh - 390px)); object-fit:contain; background:#050708; border-radius:9px }
+#video-mode { color:var(--accent); font-size:11px; text-align:right; margin-top:4px }
+@media (min-height:530px) {
+  #deck { display:flex; flex-direction:column; overflow:hidden }
+  .deck-head,.deck-body { flex:none }
+  .tray { overflow-y:auto; scrollbar-width:thin }
 }
-#media-preview { grid-area: video; min-width: 0; position: sticky; top: var(--sticky); padding: 13px; margin-top: 15px; background: var(--panel); border-radius: 10px }
-.video-heading { flex-wrap: wrap; justify-content: space-between; margin-bottom: 10px }
-#video-mode { font-size: 12px; color: var(--accent) }
-#media-screen video { width: 100%; display: block; aspect-ratio: 16/9; max-height: 40vh; object-fit: contain; border-radius: 6px; background: #040608 }
-.video-timeline { margin: 8px 0 4px; font-size: 12px }
-.video-timeline input { flex: 1; height: 25px }
-#video-clock { display: block; font-size: 12px; white-space: normal }
-.video-actions { margin-top: 8px; flex-wrap: wrap }
-.video-actions button { font-size: 12px; padding: 5px 8px }
-#media-preview .video-actions button { flex: 1 }
-#video-align { color: var(--accent) }
-#video-help { margin: 10px 0 0; line-height: 1.6 }
-
-@media (max-width: 1130px) {
-  #practice-grid.with-video { grid-template-columns: minmax(0,1fr); grid-template-areas: "video" "notation"; gap: 5px }
-  #media-preview { width: 100%; max-width: 520px; position: static; justify-self: center }
-  #media-screen video { max-height: 32vh }
-  .options { justify-content: start }
+.tray { padding:12px 14px; border-top:1px solid var(--line); background:#151a20; overflow-wrap:anywhere }
+.tray details { border-top:1px solid var(--line); margin-top:8px }
+.tray summary { padding:9px 0 3px }
+.tray details[open] summary { padding-bottom:9px }
+#playing-status { margin:8px 0; line-height:1.5; font-size:12px }
+#preset, .offset, .video-timeline { margin-top:8px; font-size:13px; color:var(--muted) }
+#mix { max-width:69% }
+.video-timeline input { flex:1; min-width:0 }
+.video-actions { margin-top:8px; flex-wrap:wrap }
+.video-actions button { flex:1; font-size:12px }
+#video-clock { color:var(--muted); font-size:12px }
+#video-align { color:var(--accent) }
+#technique-legend { grid-template-columns:1fr }
+#deck.folded { width:195px; top:auto; bottom:var(--gap); box-shadow:0 4px 16px #0009 }
+.folded :is(.tray,#media-preview,#clock,#position,.deck-row + .deck-row,.deck-row label) { display:none }
+.folded .deck-head { padding-bottom:0 }
+@media (max-width:1120px) {
+  body { --left:0px }
+  .library { box-shadow:15px 0 40px #0006 }
+  body:not(.closed) #library-toggle { left:var(--rail) }
 }
-@media (max-height: 620px) {
-  #media-preview { position: static }
+@media (max-width:860px) {
+  body { --right:0px }
+  main { padding-bottom:135px; padding-left:32px }
+  #deck { top:auto; bottom:12px; width:min(340px,calc(100vw - 52px)) }
+  .row svg { min-width:600px }
 }
-@media (max-width: 880px) {
-  body { display: block }
-  .library { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 9px 15px; position: static; height: auto; padding: 12px var(--pad); border: 0; border-bottom: 1px solid var(--line) }
-  .brand { font-size: 18px }
-  .mark { width: 27px; height: 27px }
-  .library-head { margin: 0; justify-content: end }
-  .library-head h2, .local { display: none }
-  .search, #open-status, #songs, .library-foot { grid-column: 1/-1 }
-  #songs { display: flex; gap: 6px; min-height: auto; margin: -4px; scroll-snap-type: x proximity }
-  .song { width: max-content; max-width: 76vw; flex: none; scroll-snap-align: center; background: var(--panel); padding: 8px 12px; font-size: 13px }
-  .song + .song { margin-top: 0 }
-  .library-foot { display: flex; align-items: center; gap: 12px; justify-content: space-between }
-  #sync-status { margin: 0 }
-  .import { flex: none; width: auto; min-height: 34px; font-size: 12px }
-  main { padding-top: 16px }
+@media (max-height:650px) {
+  #media-screen video { max-height:22vh }
+  .deck-body { padding-block:3px 9px }
 }
-@media (max-width: 640px) {
-  :root { --pad: 12px; --sticky: 110px }
-  .mast { gap: 10px; margin-bottom: 10px }
-  .files { gap: 6px }
-  .files .file-button { padding: 6px 8px; font-size: 12px; gap: 5px }
-  .transport {
-    display: grid; grid-template-columns: auto minmax(0,1fr) auto;
-    grid-template-areas: "play clock clock" "speed position loop"; padding: 8px; gap: 8px;
-  }
-  #play { grid-area: play; min-width: 74px }
-  #clock { grid-area: clock; text-align: right; font-size: 12px }
-  #position { grid-area: position; width: 100% }
-  .transport label { grid-area: speed; justify-content: center; font-size: 0; gap: 0 }
-  #speed { width: 100% }
-  #loop { grid-area: loop; font-size: 12px }
-  .options { gap: 8px; padding-inline: 0 }
-  .selection, .sound { width: 100%; gap: 8px }
-  .options label { flex: 1; flex-direction: column; align-items: start; gap: 4px; min-width: 80px }
-  .options select, .options input { width: 100%; max-width: none; padding-inline: 5px }
-  #compare { align-self: end }
-  #playing-status { margin: 0; flex-basis: 100% }
-  .row svg { min-width: clamp(730px,218vw,825px) }
-  .welcome { margin-top: 8vh }
+@media (prefers-reduced-motion: reduce) {
+  main,.library,#library-toggle { transition:none }
 }

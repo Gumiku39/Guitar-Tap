@@ -3,3 +3,10 @@ __pycache__/
 runtime/
 tests/verified-player.png
 GuitarTap-*.zip
+dist/
+/GuitarTap.exe
+/*.guitartap
+/*.mp4
+/*.webm
+/songs/
+/DesktopProfile/

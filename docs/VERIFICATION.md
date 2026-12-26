@@ -1,3 +1,11 @@
+# Windows 桌面版 1.3.0
+
+Windows x64、Python 3.13、Chrome。测试只使用示例包和本地生成的素材。
+
+- `python -m unittest discover -s tests -p "test_*.py"` 检查曲库、旧谱兼容、媒体按曲目隔离、断点读取、导入失败保护和跨站请求拒绝。
+- 安装 Python Playwright，设置 `GUITARTAP_CHROMIUM` 为浏览器路径，将 ffmpeg 加入 PATH。分别运行 `python tests/browser_check.py`、`python tests/browser_video.py` 和 `python tests/browser_notation.py`，检查点谱定位、分轨、慢放、循环、视频偏移恢复、浮窗和侧栏缩放。测试中的曲库同步使用受控响应。
+- 便携包解压后运行 `./tests/desktop_check.ps1 -Folder '解压出的 GuitarTap 目录'`，检查独立窗口、本地页面响应、无控制台及退出清理。Chrome 已通过，Edge 未单独实测。未覆盖 8 GiB 极限文件和全部视频编码。
+
 # 首版验收 · 1.0.0
 环境：Debian Linux、Python 3.12、Chromium 131。Windows x64 便携包已组装，未在 Windows 实机运行。独立窗口使用本机 Edge 或 Chrome，不属于 WinUI 原生控件。
 
