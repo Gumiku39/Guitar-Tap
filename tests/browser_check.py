@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as d:
     assert page.evaluate('Math.abs(tracks[0].currentTime-tracks[1].currentTime)<0.12')
     page.evaluate('direct(4.795)');wait('tracks[0].currentTime < .50')
     page.locator('#play').click();expect(page.locator('#play')).to_have_text('播放')
-    page.locator('#loop').click();page.locator('#bar').select_option('2');wait('Math.abs(now()-4.8)<.08')
+    page.locator('#loop').click();page.get_by_role('button',name='跳到第 3 小节',exact=True).click();wait('Math.abs(now()-4.8)<.08')
     with zipfile.ZipFile(ROOT/'library/songs/bridge/1.guitartap') as z:
       page.locator('#original').set_input_files({'name':'test-local.wav','mimeType':'audio/wav','buffer':z.read('audio/lead.wav')})
     expect(page.locator('#compare')).to_be_enabled();page.locator('#compare').click()
